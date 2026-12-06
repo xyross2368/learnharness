@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { ExtraProps } from "streamdown";
 import { ToolContentResponse } from "@/components/ai-elements/message";
-import { MarkdownDisplayOnlyContext, mdComponents } from "@/components/md-blocks";
+import { FormulaPinContext, MarkdownDisplayOnlyContext, mdComponents } from "@/components/md-blocks";
 import { cn } from "@/lib/utils";
 
 /** Streamdown's default image adds a download button independently of its
@@ -44,6 +44,14 @@ function getComponents() {
 	return components ??= { ...mdComponents, img: StaticMarkdownImage };
 }
 const linkSafety = { enabled: false };
+
+export function FormulaPinScope({ pins, onPin, children }: {
+	pins: ReadonlySet<string>;
+	onPin(latex: string, pinned: boolean): void;
+	children: ReactNode;
+}) {
+	return <FormulaPinContext.Provider value={{ pins, onPin }}>{children}</FormulaPinContext.Provider>;
+}
 
 /** Complete, display-only Markdown snapshots through the actual host message
  * pipeline, including its presentation-only tool-math recovery. The local

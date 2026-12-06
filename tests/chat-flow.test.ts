@@ -1592,7 +1592,7 @@ describe("parallel rounds: the LAST resolution decides the wake (owner ruling 20
 describe("composer steering: POST /api/chats/[id]/steer", () => {
 	const steerPost = (chatId: string, body: unknown): Promise<Response> =>
 		steerRoute.POST(
-			new Request(`http://test/api/chats/${chatId}/steer`, {
+			new Request(`http://localhost/api/chats/${chatId}/steer`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(body),

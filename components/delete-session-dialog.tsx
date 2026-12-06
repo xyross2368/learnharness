@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { HostDialog } from "@/components/host-dialog";
 import type { ChatDeleteMode, ChatListItem, FolderDeletionScope } from "@/src/core";
+import { forgetChatAttachmentDraft } from "./attachment-draft-store";
 
 /** The graph-traces checkbox copy (owner, 2026-09-24 flow rework — was
  *  the delete-nodes option's body in the two-button design): the
@@ -123,6 +124,7 @@ export function DeleteSessionDialog({
 				setBusy(false);
 				return;
 			}
+			forgetChatAttachmentDraft(chat.id);
 			onDeleted(chat.id, mode, body.graphRevision ?? 0);
 		} catch {
 			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
@@ -300,7 +302,9 @@ export function DeleteFolderDialog({
 				setBusy(false);
 				return;
 			}
-			onDeleted({ deletedChatIds: body.deletedChatIds ?? [], graphRevision: body.graphRevision ?? 0 });
+			const deletedChatIds = body.deletedChatIds ?? [];
+			for (const id of deletedChatIds) forgetChatAttachmentDraft(id);
+			onDeleted({ deletedChatIds, graphRevision: body.graphRevision ?? 0 });
 		} catch {
 			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
 			setBusy(false);

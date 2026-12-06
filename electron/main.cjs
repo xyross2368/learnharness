@@ -44,14 +44,11 @@ const path = require("node:path");
 // renderer owns the number; this is the IPC widen target).
 const SIDEBAR_AUTOCLOSE = 928;
 
-const PRODUCT_NAME = "LearnHarness";
+const PRODUCT_NAME = require("../package.json").productName ?? "LearnHarness";
 
-// APP NAME → userData (owner, 2026-10-10): the Application Support dir is
-// exactly "LearnHarness" in dev AND packaged. Packaged Electron would
-// otherwise derive it from package.json "name" (now lowercase
-// "learnharness"), and productName metadata alone doesn't reach app.name.
-// Must run before the LH_DEV_URL suffix below — dev becomes
-// "LearnHarness-dev".
+// Keep the standard profile on LearnHarness and let explicitly named local
+// packages use their own profile. Set the name before any userData lookup or
+// single-instance lock. The development shell adds its separate suffix below.
 app.setName(PRODUCT_NAME);
 const AUTH_FILE = () => path.join(app.getPath("userData"), "auth.json");
 const DATA_DIR = () => path.join(app.getPath("userData"), "data");
@@ -374,23 +371,27 @@ function createWindow(url, beforeLoad) {
 	trustedAppWindows.add(win);
 	win.once("closed", () => trustedAppWindows.delete(win));
 	const allowedOrigin = () => new URL(url).origin;
-	// Deny-by-default; the ONLY grants are media (mic/STT groundwork) and
-	// clipboard-sanitized-write — the copy affordances in the transcript
+	// Deny by default. Media is for dictation and clipboard-sanitized-write
+	// is for the copy affordances in the transcript
 	// (md-blocks copy corners) call navigator.clipboard.writeText(), which
 	// Chromium only honors with that permission (chrome-melt tweaks wave,
 	// 2026-09-19; before this grant every copy silently rejected). Still
 	// loopback-origin only — Electron's default is auto-approve-everything,
 	// and we do not ship that.
-	// "local-fonts": the appearance section's reading-font picker (2026-09-26).
+	// Local fonts drive the appearance picker. Fullscreen is granted only to
+	// the trusted top-level renderer, including when it contains a demo.
 	const allowedPermissions = new Set(["media", "clipboard-sanitized-write", "local-fonts"]);
-	const fromOwnOrigin = (origin, permission) =>
-		origin === allowedOrigin() && allowedPermissions.has(permission);
-	session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+	const fromOwnOrigin = (origin, permission, contents, isMainFrame) => {
+		if (origin !== allowedOrigin()) return false;
+		if (permission === "fullscreen") return isMainFrame === true && !!contents && trustedAppWindows.has(BrowserWindow.fromWebContents(contents));
+		return allowedPermissions.has(permission);
+	};
+	session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
 		const requestOrigin = details.requestingUrl ? new URL(details.requestingUrl).origin : null;
-		callback(fromOwnOrigin(requestOrigin, permission));
+		callback(fromOwnOrigin(requestOrigin, permission, contents, details.isMainFrame));
 	});
-	session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => {
-		return fromOwnOrigin(origin, permission);
+	session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) => {
+		return fromOwnOrigin(origin, permission, contents, details.isMainFrame);
 	});
 
 	win.webContents.on("will-navigate", (event, target) => {

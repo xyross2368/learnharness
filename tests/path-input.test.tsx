@@ -151,7 +151,7 @@ afterEach(async () => { await cleanup?.(); cleanup = undefined; });
 
 /** linkedom has no Selection/default editing actions. The shim tests our offset
  * contract, NOT browser caret navigation or the native IME implementation. */
-async function fixture(initial: string, singleLine = false) {
+async function fixture(initial: string, singleLine = false, onPasteImages?: (files: File[]) => void) {
 	const { window: win, document: doc } = parseHTML("<html><body><div id='root'></div><button id='elsewhere'></button></body></html>");
 	let active: Element = doc.body;
 	Object.defineProperty(doc, "activeElement", { get: () => active });
@@ -175,7 +175,7 @@ async function fixture(initial: string, singleLine = false) {
 	const writes: string[] = [];
 	let keys = 0;
 	function draw() {
-		reactRoot.render(<PathInput ref={ref} singleLine={singleLine} value={value} onValueChange={(next) => { writes.push(next); value = next; draw(); }} onKeyDown={() => { keys++; }} />);
+		reactRoot.render(<PathInput ref={ref} singleLine={singleLine} value={value} onValueChange={(next) => { writes.push(next); value = next; draw(); }} onKeyDown={() => { keys++; }} onPasteImages={onPasteImages} />);
 	}
 	await act(async () => { draw(); });
 	cleanup = async () => {
@@ -460,6 +460,57 @@ test("image/file-only paste prevents native insertion without deleting selected 
 	}
 	assert.deepEqual(f.writes, []);
 	assert.equal(f.root.querySelectorAll(`[${PATH_SOURCE_ATTRIBUTE}]`).length, 1);
+});
+
+test("image paste extracts image files in order without replacing selected text with the clipboard's plain text", async () => {
+	const png = new File(["fixture"], "snip.png", { type: "image/png" });
+	const webp = new File(["fixture"], "page.webp", { type: "image/webp" });
+	const received: File[][] = [];
+	const f = await fixture("draft", false, files => received.push(files));
+	f.select(0, 5);
+	const paste = await f.event("paste", { clipboardData: {
+		items: [
+			{ kind: "string", type: "text/plain", getAsFile: () => assert.fail("string item") },
+			{ kind: "file", type: png.type, getAsFile: () => png },
+			{ kind: "file", type: "application/pdf", getAsFile: () => assert.fail("non-image file") },
+			{ kind: "file", type: "image/jpeg", getAsFile: () => null },
+			{ kind: "file", type: webp.type, getAsFile: () => webp },
+		],
+		getData: () => assert.fail("image data takes priority"),
+	} });
+	assert.equal(paste.defaultPrevented, true);
+	assert.deepEqual(received, [[png, webp]]);
+	assert.deepEqual(readPathSelection(f.root), { anchor: 0, focus: 5 });
+	assert.equal(f.value, "draft");
+	assert.deepEqual(f.writes, []);
+
+	await f.event("paste", { clipboardData: {
+		items: [{ kind: "file", type: "image/jpeg", getAsFile: () => null }],
+		getData: () => "replacement text",
+	} });
+	assert.equal(f.value, "replacement text");
+	assert.equal(received.length, 1);
+});
+
+test("clipboard files and item representations merge without duplicating nameless snapshots", async () => {
+	const png = new File(["first"], "", { type: "image/png" });
+	const secondPng = new File(["first"], "", { type: "image/png" });
+	const untyped = new File(["another"], "");
+	const received: File[][] = [];
+	const f = await fixture("draft", false, files => received.push(files));
+	await f.event("paste", { clipboardData: { files: [png], items: [] } });
+	assert.deepEqual(received, [[png]]);
+	await f.event("paste", { clipboardData: {
+		files: [png, secondPng],
+		items: [
+			{ kind: "file", type: "image/png", getAsFile: () => new File(["first"], "", { type: "image/png" }) },
+			{ kind: "file", type: "image/png", getAsFile: () => secondPng },
+			{ kind: "file", type: "image/jpeg", getAsFile: () => untyped },
+		],
+	} });
+	assert.deepEqual(received[1]?.slice(0, 2), [png, secondPng]);
+	assert.deepEqual(received[1]?.map(file => [file.name, file.type]), [["", "image/png"], ["", "image/png"], ["", "image/jpeg"]]);
+	assert.equal(f.value, "draft");
 });
 
 test("empty clipboard text stays a no-op before, during and after IME with a chip selected", async () => {

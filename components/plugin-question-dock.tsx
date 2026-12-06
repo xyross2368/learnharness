@@ -16,6 +16,7 @@ import { ownPluginQuestionKeys, composingQuestionKey, pluginQuestionKeySuppresse
 import { createQuestionEditorLease, type QuestionEditorLease } from "./plugin-question-editor";
 import { PluginQuestionPresentation, questionMountContext } from "./plugin-question-slots";
 import type { PreparePluginQuestionSubmission } from "./plugin-submission-adapters";
+import { DockImageStrip, useDockImageClipboard } from "./dock-image-clipboard";
 import { Button } from "./ui/button";
 
 const keyOf = (snapshot: PluginQuestionSnapshot) => pluginQuestionOccurrenceKey(snapshot.occurrence);
@@ -36,6 +37,8 @@ export function PluginQuestionDock(props: PluginQuestionDockProps) {
 /** Host-only component seam for deterministic DOM/capture fixtures, not SDK. */
 export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft, expanded, reveal, onExpand, ready, reconciliation, available, readingRef, onMicAvailable, send, dismiss, registration, prepareSubmission }: PluginQuestionDockProps & { registration?: QuestionRendererRegistration }) {
 	const controller = useOptionalInteractionLayers();
+	const clipboard = useDockImageClipboard(Boolean(expanded && !reveal && available && prepareSubmission));
+	const captureImages = clipboard.captureSubmission;
 	const root = useRef<HTMLDivElement>(null);
 	const editor = useRef<HTMLDivElement>(null);
 	const thinking = useRef<HTMLDivElement>(null);
@@ -101,11 +104,11 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 					...(now.snapshot.variant === "teach" && now.snapshot.input.type === "check" ? { readingThinking: now.draft.readingThinking } : {}),
 				};
 			};
-			if (prepareSubmission) await prepareSubmission(capture, valid);
+			if (prepareSubmission) await prepareSubmission(capture, valid, captureImages);
 			else { await finishDictation(); if (valid()) await send(capture()); }
 		} catch { /* Failed transcript delivery must never submit a stale answer. */ }
 		finally { latch.current = false; setSubmitting(false); }
-	}, [controller, send, prepareSubmission]);
+	}, [controller, send, prepareSubmission, captureImages]);
 	const latestSubmit = useRef(submit); latestSubmit.current = submit;
 	useEnterSubmits(() => { void latestSubmit.current(); }, root);
 	useEffect(() => ownPluginQuestionKeys({
@@ -144,7 +147,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	useEffect(() => { onMicAvailable(micAvailable); return () => onMicAvailable(false); }, [micAvailable, onMicAvailable]);
 	const unavailable = canonicalReady && (!available || !registration || failed);
 	const canSubmit = canonicalReady && ready && available && !!registration && leaseRegistration.current === registration && leaseKey.current === key && !failed && !!lease.current?.ready && draft.answer.status === "ready" && !submitting;
-	return <div ref={root} data-testid="plugin-question-dock">
+	return <div ref={root} data-testid="plugin-question-dock" {...clipboard.scope}>
 		{!expanded && <QuestionDockBar toolName="explain" question={snapshot.input.question} toolLabel={snapshot.label} variant={reveal ? "reveal" : "collapsed"} onExpand={() => { void finishDictation().then(onExpand); }} />}
 		<div className={expanded ? "dock-variant" : "invisible h-0 overflow-hidden"}>
 			<div className="space-y-3 px-4 py-3">
@@ -166,6 +169,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 							if (event.key === "Enter" && !event.altKey && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
 						}} className="field-sizing-content lh-input max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground/70" placeholder="Your thinking" />
 					</>}
+					<DockImageStrip clipboard={clipboard} />
 					<div className="flex items-center justify-between gap-2 p-1">
 						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">↵ submits · ⇧↵ newline</span>
 						{unavailable && <Button type="button" variant="ghost" disabled={!ready || submitting} onClick={() => { if (latch.current) return; latch.current = true; void finishDictation().then(dismiss).catch(() => {}).finally(() => { latch.current = false; }); }}>Dismiss question</Button>}

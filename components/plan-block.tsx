@@ -589,8 +589,8 @@ const POPUP_PAD = GLOW_REACH;
  * territory. Surface 80% + blur (owner decision): the transcript ghosts
  * through while the focus owns the session area.
  */
-export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessage[]; onClose: () => void }) {
-	const tree = useMemo(() => latestTree(messages), [messages]);
+export function PlanPopup({ messages, fallbackTree, onClose }: { messages: readonly PopupMessage[]; fallbackTree?: PlanTree; onClose: () => void }) {
+	const tree = useMemo(() => latestTree(messages) ?? fallbackTree ?? null, [messages, fallbackTree]);
 	const statuses = useMemo(
 		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
 		[tree, messages],

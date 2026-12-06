@@ -18,6 +18,9 @@ import { StatsBar } from "@/components/stats-bar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
+import { ComposerAttachments } from "@/components/composer";
+import { useComposerDraftAttachments } from "@/components/composer-draft-attachments";
+import { MermaidOverlay, type SessionImage } from "@/components/session-overlay";
 import { SessionStarter } from "@/components/start-session";
 import type { TurnUsage } from "@/src/core";
 
@@ -45,6 +48,8 @@ export function Home({
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
 	const [folderFilterSlot, setFolderFilterSlot] = useState<HTMLElement | null>(null);
 	const [topic, setTopic] = useState("");
+	const { images: attachments, pasted, storageNotice, discard } = useComposerDraftAttachments("start:home");
+	const [imagePreview, setImagePreview] = useState<SessionImage | null>(null);
 	/* The topic MIRROR ("nothing gets lost" round, 2026-10-01 — same
 	 * mechanics as the chat composer, owner's consistency ruling): a
 	 * dictation flush lands via setState, invisible to a closure that
@@ -121,7 +126,11 @@ export function Home({
 	};
 	const begin = async () => {
 		const t = topicRef.current.trim();
-		if (!t || startingRef.current) return;
+		const capturedImages = attachments.capture();
+		const capturedText = pasted.capture();
+		const files = capturedImages.map(image => image.file);
+		const pastedText = capturedText.map(item => item.text);
+		if ((!t && !files.length && !pastedText.length) || startingRef.current) return;
 		// Unconfigured: the send INTERCEPTS into the setup flow (the draft
 		// stays in the textarea; the learner sends it after Save).
 		if (!configured) {
@@ -157,7 +166,8 @@ export function Home({
 				title: t,
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
-			}, fetch, JSON.stringify(catalog?.slots.strong));
+			}, fetch, JSON.stringify(catalog?.slots.strong), files, pastedText);
+			await discard(capturedImages.map(image => image.id), capturedText.map(item => item.id));
 			router.push(target);
 		} catch {
 			startingRef.current = false;
@@ -244,55 +254,51 @@ export function Home({
 						)}
 					/>
 					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-					<form
-						data-attachment-composer=""
-						className="flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-lg"
-					onSubmit={(e) => {
-						e.preventDefault();
-						void start();
-					}}
-				>
-					<PathInput
-						ref={topicInputRef}
-						value={topic}
-						onValueChange={(value) => {
-							topicRef.current = value;
-							setTopic(value);
-						}}
-						defaultDropTarget
-						onKeyDown={(e) => {
-							if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
-							// Esc ends dictation (the dictate decisions: click-again or
-							// Esc) — stopPropagation claims it (keyboard wave A) so
-							// the window chain doesn't also abort a turn.
-							if (e.key === "Escape" && dictation.active) {
-								controller?.claimEscape(e);
-								e.preventDefault();
-								e.stopPropagation();
-								dictation.cancel();
-								return;
-							}
-							if (e.key === "Enter" && !e.shiftKey) {
-								e.preventDefault();
-								void start();
-							}
-						}}
-						placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
-						autoFocus
-						className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
-					/>
-					<AttachFilesButton editorRef={topicInputRef} />
-					{/* No tooltip on the start square — the ↵ glyph is the
-					    affordance (owner, subtlety round 2026-09-25). */}
-					<button
-						type="submit"
-						aria-label="Start session"
-						disabled={(!topic.trim() && !dictation.active) || busy}
-						className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-primary text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-40"
-					>
-						<CornerDownLeftIcon className="size-5" />
-					</button>
-					</form>
+					<div data-attachment-composer="" className="rounded-2xl border bg-card shadow-lg">
+						<ComposerAttachments pendingImages={attachments.images} imageNotice={attachments.notice} onPasteImages={attachments.add}
+							onRemoveImage={id => attachments.remove([id])} onPreviewImage={setImagePreview}
+							pendingText={pasted.items} textNotice={pasted.notice || storageNotice} onPasteText={pasted.paste} onRemoveText={id => pasted.remove([id])}>
+							{(receiveImages, receiveText) => <form className="flex items-end gap-1.5 p-1.5" onSubmit={e => { e.preventDefault(); start(); }}>
+								<PathInput
+									ref={topicInputRef}
+									value={topic}
+									onValueChange={(value) => {
+										topicRef.current = value;
+										setTopic(value);
+									}}
+									onPasteImages={receiveImages}
+									onPasteText={receiveText}
+									defaultDropTarget
+									onKeyDown={(e) => {
+										if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
+										if (e.key === "Escape" && dictation.active) {
+											controller?.claimEscape(e);
+											e.preventDefault();
+											e.stopPropagation();
+											dictation.cancel();
+											return;
+										}
+										if (e.key === "Enter" && !e.shiftKey) {
+											e.preventDefault();
+											start();
+										}
+									}}
+									placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
+									autoFocus
+									className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
+								/>
+								<AttachFilesButton editorRef={topicInputRef} />
+								<button
+									type="submit"
+									aria-label="Start session"
+									disabled={(!topic.trim() && !dictation.active && !attachments.images.length && !pasted.items.length) || busy}
+									className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-primary text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-40"
+								>
+									<CornerDownLeftIcon className="size-5" />
+								</button>
+							</form>}
+						</ComposerAttachments>
+					</div>
 					{/* Same as the chat view's under-composer stats bar (owner) — no
 					    session yet, so the LEFT side renders nothing (wave 7 sweep)
 					    while the RIGHT keeps the strong-slot control (fix wave: the
@@ -326,6 +332,7 @@ export function Home({
 			</div>
 
 			<SurfaceRegion target={surfaceTarget} />
+			{imagePreview && <MermaidOverlay image={imagePreview} onClose={() => setImagePreview(null)} />}
 			</div>
 			{/* Floating host chrome stays outside page-content coverage, after
 			    the region at the same owned-surface rank. The drag mask remains

@@ -54,11 +54,26 @@ export function browserHostAllowed(host: string | null, env: Record<string, stri
 	return allowed.includes(hostname);
 }
 
-/** Shared by Proxy and the streamed document route that deliberately bypasses
- * Proxy's truncated body clone. Check before any route-specific work. */
+/** Shared by Proxy and routes that bypass its truncated body clone.
+ * Check before any route-specific work. */
 export function apiRequestRefusal(request: Request, env: Record<string, string | undefined> = process.env): string | undefined {
 	if (browserOnlyMode(env)) return browserAPIRefusal(request, env);
 	if (!desktopAPIAuthorized(request.headers, env)) return "Desktop API access requires the trusted LearnHarness window.";
+}
+
+/** Keep the same access checks for every method on a POST route that reads
+ * the original request stream outside Next's Proxy. */
+export function protectedPostRoute<Args extends unknown[]>(post: (request: Request, ...args: Args) => Promise<Response>) {
+	const refusal = (request: Request) => {
+		const error = apiRequestRefusal(request);
+		return error ? Response.json({ error }, { status: 403, headers: { "Cache-Control": "no-store" } }) : undefined;
+	};
+	const unsupported = (request: Request) => refusal(request) ?? new Response(null, { status: 405 });
+	return {
+		POST: async (request: Request, ...args: Args) => refusal(request) ?? post(request, ...args),
+		OPTIONS: (request: Request) => refusal(request) ?? new Response(null, { status: 204, headers: { Allow: "OPTIONS, POST" } }),
+		GET: unsupported, HEAD: unsupported, PUT: unsupported, PATCH: unsupported, DELETE: unsupported,
+	};
 }
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);

@@ -49,6 +49,7 @@ import { DispatchCard } from "../components/artifacts/dispatch-card.tsx";
 import { JobCard, PdfJobCard } from "../components/artifacts/job-card.tsx";
 import { ToolCallCard } from "../components/artifacts/tool-call-card.tsx";
 import { JobsContext } from "../components/jobs-context.ts";
+import { artifactPaneWidth, ArtifactPinContext, ArtifactSplitPane } from "../components/artifact-split-pane.tsx";
 import { demoInputSchema, jobTools, pdfInputSchema, visualInputSchema } from "../src/agent/tools/jobs.ts";
 import { runDemoBuilder } from "../src/agent/subagents/demo-builder.ts";
 import { headlessOverride, realHeadless, type DemoRunResult, type HeadlessApi } from "../src/agent/subagents/headless.ts";
@@ -207,6 +208,10 @@ describe("demo bridge", () => {
 		assert.match(srcDoc, /demo-error/);
 		assert.match(srcDoc, /ResizeObserver/);
 		assert.match(srcDoc, /window\.addEventListener\("error"/);
+		assert.match(srcDoc, /demo-theme/);
+		assert.match(srcDoc, /lh-theme-change/);
+		assert.match(srcDoc, /e\.source!==parent/);
+		assert.ok(srcDoc.indexOf("--muted-foreground:") < srcDoc.indexOf("<body>"));
 		// the bridge lands inside the document, and the original content survives
 		assert.ok(srcDoc.indexOf("ResizeObserver") < srcDoc.indexOf("</body>"));
 		assert.match(srcDoc, /<canvas id="c">/);
@@ -217,6 +222,12 @@ describe("demo bridge", () => {
 		assert.match(srcDoc, /demo-resize/);
 		assert.ok(srcDoc.endsWith("</script>"));
 		assert.match(srcDoc, /fragment demo/);
+	});
+
+	it("runs the authored startup with theme defaults already loaded", () => {
+		const srcDoc = buildDemoSrcDoc('<!doctype html><html><head><script>window.authored = true;</script></head><body>Plot</body></html>');
+		assert.ok(srcDoc.startsWith("<!doctype html><html><head><style>"));
+		assert.ok(srcDoc.indexOf("--card:") < srcDoc.indexOf("window.authored"));
 	});
 
 	it("reduceDemoBridgeState handles resize, error, and garbage", () => {
@@ -362,6 +373,8 @@ describe("steer card rendering (the delivered artifact)", () => {
 		assert.ok(!html.includes("allow-same-origin"), "never allow-same-origin");
 		assert.match(html, /demo-resize/);
 		assert.match(html, /demo-error/);
+		assert.match(html, /lh-visibility-change/);
+		assert.match(html, /Open demo fullscreen/);
 		assert.match(html, /Damped oscillator/);
 		assert.match(html, /interactive demo/i);
 		// the model-facing protocol text never renders for the learner
@@ -483,6 +496,22 @@ describe("steer card rendering (the delivered artifact)", () => {
 		const msg = { id: "s", role: "user", parts: [{ type: "text", text: "x" }], metadata: { subagentResult: { jobId: "j", kind: "research", toolCallId: "c" } } };
 		const html = renderToStaticMarkup(<SubagentSteerCard message={msg as never} />);
 		assert.match(html, /could not be displayed/);
+	});
+});
+
+describe("artifact workspace", () => {
+	it("offers a workspace pin in a session and keeps resize bounds accessible", () => {
+		const steer = buildSubagentSteer({ id: "orbit", kind: "demo", toolCallId: "orbit-call" }, { title: "Orbit", html: DEMO_HTML, tested: true });
+		const html = renderToStaticMarkup(<ArtifactPinContext.Provider value={{ activeId: steer.id, pin() {} }}>
+			<SubagentSteerCard message={projectNative([steer])[0] as never} />
+		</ArtifactPinContext.Provider>);
+		assert.match(html, /aria-label="Pin demo in artifact workspace"[^>]*aria-pressed="true"/);
+		const pane = renderToStaticMarkup(<ArtifactSplitPane artifact={{ id: "orbit", title: "Orbit", kind: "artifact", content: null }} onClose={() => {}}><p>Orbit content</p></ArtifactSplitPane>);
+		assert.match(pane, /role="separator"[^>]*aria-valuemin="28"[^>]*aria-valuemax="58"[^>]*aria-valuenow="40"/);
+		assert.match(pane, /Unpin artifact/);
+		assert.equal(artifactPaneWidth(5), 28);
+		assert.equal(artifactPaneWidth(51.6), 52);
+		assert.equal(artifactPaneWidth(99), 58);
 	});
 });
 

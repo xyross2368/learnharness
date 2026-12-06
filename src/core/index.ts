@@ -16,6 +16,15 @@
  */
 
 export * from "./contracts.ts";
+export * from "./chatgpt-import.ts";
+export * from "./demo-frame.ts";
+export * from "./learner-profile.ts";
+export * from "./session-summary.ts";
+export * from "./mistake-vault.ts";
+export * from "./practice-exam.ts";
+export * from "./command-search.ts";
+export * from "./syllabus.ts";
+export * from "./session-narration.ts";
 export { embedLearnerImage } from "./learner-image-svg.ts";
 export * from "./ports.ts";
 export * from "./chains.ts";
@@ -48,6 +57,7 @@ export * from "./native-messages.ts";
 export { copyImmutableData } from "./immutable-data.ts";
 export * from "./compaction.ts";
 export * from "./input-events.ts";
+export * from "./pasted-text.ts";
 export { parseFilePaths, quoteFilePath, filePathLabel, isDirectoryReference, directoryReferencePath } from "./file-paths.ts";
 export type { FilePathPart } from "./file-paths.ts";
 export * from "./citations.ts";
@@ -66,6 +76,7 @@ export { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 export type { NativeSubscriptionProviderId, NativeSubscriptionLogicalId, NativeSubscriptionStatus, NativeSubscriptionSnapshot, NativeSubscriptionScope, NativeSubscriptionControlBridge, SubscriptionInteraction, SubscriptionPrompt } from "./contracts/subscriptions.ts";
 export * from "./cost-summary.ts";
 export { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeStatus } from "./contracts/claude-code.ts";
+export { ANTIGRAVITY_PROVIDER, ANTIGRAVITY_MINIMUM_VERSION, ANTIGRAVITY_IMAGE_MINIMUM_VERSION, type AntigravityStatus } from "./contracts/antigravity.ts";
 export * from "./fuzzy.ts";
 // settings.ts + settings-resolution.ts (settings-storage wave, 2026-09-19):
 // the user-settings record's shape/sanitizer (pure) and its fully-resolved

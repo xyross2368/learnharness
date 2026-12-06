@@ -327,14 +327,14 @@ export async function prepareAndSteerChat(chatId: string, input: UserSteerInput)
 	if (!model || !session) return "stale";
 	const policy = submissionImagePolicyKey({ model });
 	const { text, id } = input;
-	const images = await prepareSubmissionImages(input.images, { model });
+	const images = await prepareSubmissionImages(input.images, { model }, "composer");
 	const currentSession = stores.chatStore.getChat(chatId);
 	if (!currentSession || currentSession.createdAt !== session.createdAt || currentSession.kind !== session.kind) return "stale";
 	const current = state().liveAgents.get(chatId);
 	if (!current) return "settled";
 	if (current !== agent || current.state.model !== model || submissionImagePolicyKey({ model }) !== policy) return "stale";
 	// No await may separate the identity/policy check from this registry handoff.
-	return steerLiveChat(chatId, newUserSteer(text, id, images)) ? "accepted" : "settled";
+	return steerLiveChat(chatId, newUserSteer(text, id, images, input.pastedText)) ? "accepted" : "settled";
 }
 
 /** Synchronous live handoff. The registry copy preserves the existing

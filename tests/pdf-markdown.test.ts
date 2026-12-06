@@ -306,3 +306,61 @@ describe("pdf-markdown — page kinds", () => {
 		assert.ok(!/[a-z][A-Z][a-z]/.test(md.replace(/[A-Z]{2,}/g, "")), `no camel-glued words: ${md.slice(0, 200)}`);
 	});
 });
+
+
+describe("pdf-markdown — optional OCR fallback", () => {
+	it("transcribes image-only pages via ocrPage without invoking OCR on text or empty pages", async () => {
+		const seen: number[] = [];
+		const fakePage = (pageNumber: number, items: unknown[], ops: number[]) => ({
+			pageNumber,
+			getTextContent: async () => ({ items }),
+			getOperatorList: async () => ({ fnArray: ops }),
+		});
+		const { OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+		const fakeDoc = {
+			numPages: 3,
+			getPage: async (n: number) => {
+				if (n === 1) return fakePage(1, [{ str: "Native text", dir: "ltr", transform: [10, 0, 0, 10, 72, 700], width: 50, hasEOL: true }], []);
+				if (n === 2) return fakePage(2, [], [OPS.paintImageXObject]);
+				return fakePage(3, [], []);
+			},
+		} as unknown as PDFDocumentProxy;
+
+		const pages = await documentToMarkdown(fakeDoc, undefined, undefined, {
+			ocrPage: async (_page, pageNumber) => {
+				seen.push(pageNumber);
+				return "  # Scanned Heading\n\nTranscribed line.  ";
+			},
+		});
+
+		assert.deepEqual(seen, [2]);
+		assert.equal(pages[0]?.kind, "text");
+		assert.deepEqual(pages[1], { kind: "text", number: 2, markdown: "# Scanned Heading\n\nTranscribed line.", source: "ocr" });
+		assert.deepEqual(pages[2], { kind: "empty", number: 3 });
+		assert.match(joinPages(pages), /--- Page 2 ---\n\n# Scanned Heading/);
+	});
+
+	it("falls back to image-only when ocrPage returns null or throws a non-abort error", async () => {
+		const { OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+		const fakeDoc = {
+			numPages: 2,
+			getPage: async (n: number) => ({
+				pageNumber: n,
+				getTextContent: async () => ({ items: [] }),
+				getOperatorList: async () => ({ fnArray: [OPS.paintImageXObject] }),
+			}),
+		} as unknown as PDFDocumentProxy;
+
+		const pages = await documentToMarkdown(fakeDoc, undefined, undefined, {
+			ocrPage: async (_page, pageNumber) => {
+				if (pageNumber === 1) return null;
+				throw new Error("vision provider timeout");
+			},
+		});
+
+		assert.deepEqual(pages, [
+			{ kind: "image-only", number: 1 },
+			{ kind: "image-only", number: 2 },
+		]);
+	});
+});

@@ -1,11 +1,13 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../agent/models.ts";
 import { detectSupportedImageMimeType, processImage } from "../agent/image-processing/index.ts";
-import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages } from "../core/plugin-submissions.ts";
+import { MAX_COMPOSER_IMAGE_BYTES, MAX_COMPOSER_IMAGES, validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages } from "../core/plugin-submissions.ts";
 import { ChatInputError } from "../core/input-events.ts";
 import { preparePluginProblemSubmissionImages, type PluginProblemSubmissionImages } from "../core/plugin-submissions.ts";
 
 type ImageEngine = Pick<PiEngine, "model">;
+const submissionMaxDimension = 2000;
+const submissionMaxBase64Bytes = 2 * 1024 * 1024;
 
 /** Only admission policy, not a second provider/model resolver. The caller
  * supplies the actual engine it will dispatch (or the captured live model). */
@@ -20,16 +22,26 @@ export function submissionImagePolicyKey(engine: ImageEngine): string {
 export async function prepareSubmissionImages(
 	images: readonly Readonly<ImageContent>[] | undefined,
 	engine: ImageEngine,
+	channel: "composer" | "submission" = "submission",
 ): Promise<ImageContent[] | undefined> {
 	if (images === undefined) return undefined;
 	try { images = validatePluginSubmissionImageArray(images); }
 	catch (error) { throw new ChatInputError(error instanceof Error ? error.message : "Invalid submitted images"); }
 	if (images.length === 0) return undefined;
 	if (!engine.model.input.includes("image")) throw new ChatInputError("The selected model does not support images. Your input has been kept.");
+	const composer = channel === "composer";
+	if (composer && images.length > MAX_COMPOSER_IMAGES) throw new ChatInputError("You can attach up to 10 images per message. Your input has been kept.");
 	// Capture bytes and policy before the first await; caller-owned mutations
 	// must not alter an in-flight submission or its later image channels.
 	const resizeOptions = { ...engine.model.inputLimits?.images?.resize };
+	resizeOptions.maxWidth = Math.min(resizeOptions.maxWidth ?? submissionMaxDimension, submissionMaxDimension);
+	resizeOptions.maxHeight = Math.min(resizeOptions.maxHeight ?? submissionMaxDimension, submissionMaxDimension);
+	resizeOptions.maxBytes = Math.min(resizeOptions.maxBytes ?? submissionMaxBase64Bytes, submissionMaxBase64Bytes);
 	const captured = images.map(image => {
+		const padding = image.data.endsWith("==") ? 2 : image.data.endsWith("=") ? 1 : 0;
+		if (composer && image.data.length / 4 * 3 - padding > MAX_COMPOSER_IMAGE_BYTES) {
+			throw new ChatInputError("Each image must be 25 MiB or smaller. Your input has been kept.");
+		}
 		const bytes = Buffer.from(image.data, "base64");
 		// The existing file-tool sniffer intentionally excludes animated PNG.
 		// Submission PNGs may still be decoded by the real processor; do not

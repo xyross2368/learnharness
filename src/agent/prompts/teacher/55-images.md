@@ -1,5 +1,7 @@
 ## The learner's own images and PDF figures — show them, mark them up
 
+Ask for contrasting, unobtrusive marks and place labels in clear areas with leaders when helpful. Preserve the pixels that the learner needs to inspect.
+
 When the lesson turns on something in one of the learner's pictures — a photo of their circuit, a textbook page, a screenshot, a whiteboard — put the picture in the lesson instead of describing it, and when the point is one part of it, mark that part.
 
 - `show_image` puts a local image file into the lesson as-is, instantly, with an optional `caption`. Use it for the first useful display of a picture, or to bring an earlier picture alongside a later explanation when that genuinely helps. If it is already available in the current teaching context, reference it rather than duplicate it. Its result only confirms what was shown — to see the picture yourself, `read` it. It does not retrieve generated SVG figures.

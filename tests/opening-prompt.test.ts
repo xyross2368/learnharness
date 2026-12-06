@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt } from "../components/opening-prompt.ts";
+import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, takeOpeningImages } from "../components/opening-prompt.ts";
 import { SessionStarter } from "../components/start-session.ts";
 
 const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
@@ -25,6 +25,11 @@ afterEach(() => {
 const fail = () => { throw new Error("synthetic storage failure"); };
 
 describe("opening message storage", () => {
+	it("restores a pasted-text-only opening draft exactly after an attempted send", () => {
+		const pastedText = ["  Physics notes\r\nkeep whitespace  "];
+		assert.equal(stashOpeningPrompt("c1", "", true, false, pastedText), true);
+		assert.deepEqual(readOpeningPromptEntry("c1"), { text: "", attempted: true, pastedText });
+	});
 	it("keeps full text off the URL and records attempted delivery before send", () => {
 		const text = "a syllabus with Unicode 世界 & ? # ".repeat(1500);
 		assert.equal(stashOpeningPrompt("c1", text), true);
@@ -100,6 +105,18 @@ describe("new-session create and handover", () => {
 		storage.getItem = getItem;
 		assert.equal(await starter.start({ title: "hello" }, fetchLike), "/chat/chat_1");
 		assert.equal(bodies.length, 1);
+	});
+	it("hands off an image-only opening once and keeps its bytes out of sessionStorage", async () => {
+		const starter = new SessionStarter();
+		const { bodies, fetchLike } = createFetch();
+		const file = new File(["sample bytes"], "", { type: "image/png" });
+		assert.equal(await starter.start({ title: "", kind: "practice" }, fetchLike, undefined, [file]), "/chat/chat_1");
+		assert.deepEqual(bodies, [{ title: "", kind: "practice" }]);
+		assert.deepEqual(readOpeningPromptEntry("chat_1"), { text: "", attempted: false, hasImages: true });
+		assert.deepEqual([...data.values()], [JSON.stringify({ text: "", attempted: false, hasImages: true })]);
+		assert.deepEqual(takeOpeningImages("wrong-chat"), []);
+		assert.deepEqual(takeOpeningImages("chat_1"), [file]);
+		assert.deepEqual(takeOpeningImages("chat_1"), []);
 	});
 	it("changed text, mode, picks or birth settings create a matching new session", async () => {
 		const starter = new SessionStarter();

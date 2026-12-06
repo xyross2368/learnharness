@@ -17,6 +17,7 @@ import type { EmissionStats } from "./graph.ts";
  * Practice uses the adaptive-practice agent without teaching extraction or
  * graph writes. Reading an absent kind does not require a record migration. */
 export type ChatKind = "teach" | "practice";
+export type TeachingMode = "guided" | "conversational";
 
 /** One persisted native session under data/chats/<id>.json. Messages retain
  * native agent history; transcript rendering groups them into a separate view.
@@ -27,10 +28,16 @@ export interface ChatRecord {
 	createdAt: string;
 	updatedAt: string;
 	messages: LhMessage[];
+	/** Original ChatGPT conversation identity for imports and duplicate checks. */
+	chatgptId?: string;
 	/** Session-local processed pictures; artifact records carry references only. */
 	imageSnapshots?: Record<string, ImageSnapshot>;
 	/** The session's kind; an absent field reads as teach. */
 	kind?: ChatKind;
+	/** Missing keeps the guided teaching flow used by existing chats. */
+	teachingMode?: "conversational";
+	pinnedFormulas?: string[];
+	practiceExam?: import("../practice-exam.ts").PracticeExam;
 	/** The session's plan tree, written by the native plan tools. */
 	tree?: PlanTree;
 	/** Append-only usage log, separate from message history: one entry per billed

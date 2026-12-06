@@ -28,7 +28,7 @@
  */
 
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, CopyIcon, MaximizeIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, MaximizeIcon, PinIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
 	CodeBlock,
@@ -43,10 +43,16 @@ import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { chartSize, useChartFont, useSessionMermaid } from "@/components/session-overlay";
 import { Hint } from "@/components/ui/hint";
 import { BUILTIN_MERMAID_LANGUAGE, PluginCodeBlock } from "@/components/plugin-renderers";
+import { cleanFormula } from "@/src/core";
+import { ArtifactPinButton } from "@/components/artifact-split-pane";
 
 /** Local rendering profile for host-mounted, display-only Markdown. Ordinary
  * transcript rendering (including SSR/static Streamdown) stays interactive. */
 export const MarkdownDisplayOnlyContext = createContext(false);
+export const FormulaPinContext = createContext<{
+	pins: ReadonlySet<string>;
+	onPin(latex: string, pinned: boolean): void;
+} | null>(null);
 
 // ─── The one affordance: the hover-reveal corner copy ────────────────────────
 
@@ -57,7 +63,7 @@ export const MarkdownDisplayOnlyContext = createContext(false);
  *  execCommand path is the belt under that: a failed write would otherwise
  *  be a silent no-op, which is exactly what the owner saw. Returns whether
  *  the copy landed (drives the Copied pill). */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
 	try {
 		await navigator.clipboard.writeText(text);
 		return true;
@@ -187,6 +193,10 @@ function MermaidInline({ chart }: { chart: string }) {
 			/>
 			{!displayOnly && <div className="absolute top-0 right-0 flex items-start gap-0.5">
 				<CopyCorner getText={() => chart} label="Copy diagram source" />
+				<div className="opacity-0 transition-opacity group-hover/md:opacity-100 group-focus-within/md:opacity-100">
+					<ArtifactPinButton id={chart} label="Pin diagram in artifact workspace" title="Diagram"
+						content={() => <MarkdownDisplayOnlyContext.Provider value={true}><MermaidInline chart={chart} /></MarkdownDisplayOnlyContext.Provider>} />
+				</div>
 				{overlay && (
 					<Hint
 					// Full-screen overlay copy (tooltip wave) — "session view" was
@@ -407,8 +417,13 @@ export function MarkdownTable(props: ComponentProps<"table"> & ExtraProps) {
  *  Every other span passes through untouched. */
 export function MathDisplay(props: ComponentProps<"span"> & ExtraProps) {
 	const displayOnly = useContext(MarkdownDisplayOnlyContext);
+	const pins = useContext(FormulaPinContext);
 	const { children, className, node, ...rest } = props;
 	const ref = useRef<HTMLSpanElement>(null);
+	const [latex, setLatex] = useState<string>();
+	const getText = () => ref.current?.querySelector(".katex[data-tex]")?.getAttribute("data-tex")
+		?? ref.current?.querySelector('annotation[encoding="application/x-tex"]')?.textContent
+		?? "";
 	if (!className?.includes("katex-display")) {
 		return (
 			<span className={className} {...rest}>
@@ -424,14 +439,23 @@ export function MathDisplay(props: ComponentProps<"span"> & ExtraProps) {
 		// land on it (owner report: the math corner neither highlights on hover
 		// nor copies; everything else works). display:block gives the corner a
 		// real box; z-10 keeps it above the equation spans it overlays.
-		<span className="group/md relative block z-0" data-testid="md-math">
+		<span className="group/md relative block z-0" data-testid="md-math"
+			onPointerEnter={pins ? () => setLatex(cleanFormula(getText())) : undefined}>
 			{!displayOnly && <CopyCorner
 				className="absolute top-0 right-0 z-10"
 				label="Copy equation source"
-				getText={() => ref.current?.querySelector(".katex[data-tex]")?.getAttribute("data-tex")
-					?? ref.current?.querySelector('annotation[encoding="application/x-tex"]')?.textContent
-					?? ""}
+				getText={getText}
 			/>}
+			{!displayOnly && pins && <button type="button"
+				aria-label={latex && pins.pins.has(latex) ? "Unpin equation" : "Pin equation"}
+				aria-pressed={!!latex && pins.pins.has(latex)}
+				className="absolute top-0 right-8 z-10 rounded-md p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/md:opacity-100 group-focus-within/md:opacity-100"
+				onFocus={() => setLatex(cleanFormula(getText()))}
+				onClick={() => {
+					const current = cleanFormula(getText());
+					setLatex(current);
+					if (current) pins.onPin(current, !pins.pins.has(current));
+				}}><PinIcon className="size-3.5" aria-hidden /></button>}
 			<span ref={ref} className={className} {...rest}>
 				{children}
 			</span>

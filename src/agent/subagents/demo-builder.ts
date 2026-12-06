@@ -55,19 +55,52 @@ Runtime contract (the document runs in a sandboxed iframe, sandbox="allow-script
   when they genuinely help — but prefer dependency-free; you own the failure if a CDN import fails.
 - NO localStorage, sessionStorage, or document.cookie — the sandbox makes them throw.
 - The parent sizes the iframe to the document height automatically; just build normal flowing layout.
-  Make the demo fill the width and size its own height sensibly.
+  Fill the available width and size your own height. Avoid viewport-height sizing and internal scroll
+  regions. Fit 320px-wide layouts without clipping, horizontal overflow, or overlapping axis/tick labels.
+- Use the supplied CSS variables --background, --card, --foreground, --muted-foreground and --border.
+  The card is your surface. Keep sensible dark defaults for standalone downloads, and use the matching
+  light palette in prefers-color-scheme: light. Use the app's active variables when they are present.
+  For canvas, re-read computed colors and redraw on the window's lh-theme-change event without resetting
+  the learner's controls. The event carries detail.mode of "dark" or "light".
 
 Build quality:
 - The demo must directly serve the brief: every control named in the brief must exist and do the thing.
-- Controls need labels; sliders/inputs need current-value readouts. A learner should operate it unguided.
-- Smooth enough interaction; requestAnimationFrame for animation, not setInterval when it matters.
-- Dark-mode neutral: pick a clean light background for the demo area so it reads on any card.
+- Use a clean system sans-serif for interface text and a readable math face for symbols. Use tabular
+  numerals for values that update in place. Keep labels high contrast and large enough at 320px.
+- Keep references fixed while the slider moves. On each input event, smoothly redraw every affected
+  geometric element and update its symbolic and numeric readouts from the same calculation. Use
+  callouts, reserved label space, or responsive reflow so labels never obscure each other or the
+  geometry anywhere in the supported range, including its endpoints.
+- Give quantitative STEM plots crisp responsive SVG or a HiDPI canvas sized from its measured CSS
+  dimensions and devicePixelRatio. Recompute tick density and leave margins for labels and units.
+  Use a dashed reference where it adds meaning (peak, resonance, asymptote or threshold), and identify
+  the active point. Label axes and distinguish series by text/shape as well as color.
+- Label controls and give parameter sliders the available width with live numeric value badges.
+  Below the sliders, show the main quantities in large, color-coded readouts with explicit units.
+  Wrap controls and readouts when narrow. A learner should operate it unguided.
+- For 3D vectors, fields, surfaces and orbits, start with dependency-free Canvas 2D. Store points in
+  world coordinates, rotate them by camera yaw and pitch (clamp pitch so orbiting stays stable), then
+  translate camera-space z by the camera distance. Clip at a small positive near plane before applying
+  scale = focalLength / z and mapping (x, y) to (width/2 + x*scale, height/2 - y*scale). Sort filled
+  surfaces back-to-front. Fit a measured canvas with a devicePixelRatio backing store, and redraw on
+  resize. Use pointer capture for orbit drags and a bounded wheel zoom over the canvas, with keyboard
+  or visible buttons for rotation/zoom. Add axes and a scale cue. Use Three.js from a CDN only when
+  useful, with a complete built-in Canvas or 2D version ready if loading fails or WebGL is unavailable.
+- Animation needs visible Play/Pause, Reset and speed controls, and two or three named presets that
+  highlight meaningful regimes (for example, Underdamped, Critical and Overdamped). Advance simulation
+  time using the requestAnimationFrame timestamp, multiplied by speed, and cap late frame gaps. While
+  paused, allow a deterministic step if time evolution is the point. Cancel the pending frame when
+  paused, document.hidden, or the window's lh-visibility-change event reports detail.visible false;
+  resume only if playing and visible, with a fresh timestamp. Reset restores a known initial state.
 
 THE HOUSE RULE — never deliver untested:
 1. Call write_demo with the complete HTML document.
-2. Call run_demo. It loads the file in a headless browser, waits ~2s, and reports console errors, uncaught
-   errors (window.onerror), and failed requests. Optionally pass a probe: a JS expression evaluated in
-   the page (e.g. "typeof window.simulate === 'function'" or a state assertion) to check deeper.
+2. Call run_demo. The headless browser requires non-zero content height, no horizontal overflow at
+   840px and 320px, and zero console errors, uncaught errors, or failed requests. Optionally pass
+   a probe: a JS expression evaluated in the page. For a parameter sweep, drive the actual control at
+   the minimum, midpoint, and maximum; check that the geometry and readouts agree with the brief, and
+   that the labels stay legible at the extremes. For a 3D or animated demo, also exercise a camera,
+   preset, or time control as applicable. Fix a failed check even if the browser loads without errors.
 3. If run_demo reports problems, FIX the document and call write_demo again, then run_demo again.
    Iterate until run_demo reports PASSED.
 4. Only then finish. Your final message is 1-3 sentences of NOTES for the teacher (what the demo shows,
@@ -120,7 +153,7 @@ export function createDemoBuilderTools(
 			name: "run_demo",
 			label: "run_demo",
 			description:
-				"Headlessly execute the current demo in a browser and report console errors, uncaught errors, and failed requests. " +
+				"Check the current demo in a browser for visible content, horizontal overflow, console errors, uncaught errors, and failed requests. " +
 				"Optionally pass a probe expression to assert on page state.",
 			parameters: runDemoInput,
 			execute: serverExecute("run_demo", runDemoInput, async ({ probe }) => {
@@ -151,6 +184,7 @@ function summarizeCounts(result: DemoRunResult): string {
 		result.consoleErrors.length > 0 ? `${result.consoleErrors.length} console error${result.consoleErrors.length === 1 ? "" : "s"}` : null,
 		result.pageErrors.length > 0 ? `${result.pageErrors.length} page error${result.pageErrors.length === 1 ? "" : "s"}` : null,
 		result.failedRequests.length > 0 ? `${result.failedRequests.length} failed request${result.failedRequests.length === 1 ? "" : "s"}` : null,
+		result.layoutProblems?.length ? `${result.layoutProblems.length} layout problem(s)` : null,
 	].filter(Boolean);
 	return counts.length > 0 ? counts.join(", ") : "ok";
 }
@@ -161,7 +195,7 @@ function formatRunResult(result: DemoRunResult): string {
 			result.probeResult !== undefined
 				? ` Probe result: ${JSON.stringify(result.probeResult) ?? "undefined"}.`
 				: "";
-		return `PASSED: no console errors, no uncaught errors, no failed requests.${probe} If you are satisfied, finish with your notes; otherwise keep improving and re-test.`;
+		return `PASSED: content has height and fits both widths, with no console errors, uncaught errors, or failed requests.${probe} If you are satisfied, finish with your notes; otherwise keep improving and re-test.`;
 	}
 	const sections: string[] = [`FAILED: ${summarizeCounts(result)}.`];
 	if (result.consoleErrors.length > 0)
@@ -170,6 +204,8 @@ function formatRunResult(result: DemoRunResult): string {
 		sections.push(`Uncaught errors:\n${result.pageErrors.slice(0, 10).map((e) => `- ${e}`).join("\n")}`);
 	if (result.failedRequests.length > 0)
 		sections.push(`Failed requests:\n${result.failedRequests.slice(0, 10).map((r) => `- ${r}`).join("\n")}`);
+	if (result.layoutProblems?.length)
+		sections.push(`Layout problems:\n${result.layoutProblems.map((problem) => `- ${problem}`).join("\n")}`);
 	sections.push("Fix the document (write_demo) and re-test (run_demo).");
 	return sections.join("\n");
 }
@@ -177,7 +213,7 @@ function formatRunResult(result: DemoRunResult): string {
 /** Short summary of a run for failure notes. */
 function failureSummary(result: DemoRunResult | null): string {
 	if (!result) return "never tested";
-	const details = [...result.consoleErrors, ...result.pageErrors, ...result.failedRequests].slice(0, 5);
+	const details = [...result.consoleErrors, ...result.pageErrors, ...result.failedRequests, ...(result.layoutProblems ?? [])].slice(0, 5);
 	return details.length > 0 ? `${summarizeCounts(result)} — ${details.join(" | ")}` : summarizeCounts(result);
 }
 

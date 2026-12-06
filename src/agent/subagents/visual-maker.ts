@@ -108,12 +108,21 @@ until correct and clean. Never finish without having looked at a render of your 
 
 SVG requirements:
 - A complete <svg> with explicit width/height AND a matching viewBox.
-- White background (<rect> or style), dark strokes, sans-serif labels at generous sizes.
+- On an original STEM figure, use data-lh-theme="adaptive" on the root and a transparent
+  background. Give every key stroke and label high-contrast dark presentation attributes
+  for light surfaces and static rasterizers. Override ink and accent colors with explicit
+  class rules under @media (prefers-color-scheme: dark). Keep contrast high in both palettes.
+  Image annotations use the backing photo and the separate marking rules below.
+- For rays, circuits, force vectors and transformer flux, use clear arrowhead markers
+  with the right orientation and marker bounds. Distinguish reference paths with dashes.
+  Reserve margins for markers, labels, symbols and tick units. Offset labels from geometry
+  and each other; use leader lines when needed. Check the figure at transcript width.
+- Use readable sans-serif labels, and a descriptive <title> and short <desc>.
 - One idea, fewest elements — sparse and large beats busy and tiny.
 - Draw only what the brief specifies; never invent data, values, or shapes to fill space.
 - Plain, clean styling: at most one accent color. An explanatory diagram, not art.
 
-Your FINAL message: 1-2 sentences of notes for the teacher (what the figure shows, any caveats) —
+Your FINAL message: a concise caption stating what the learner should notice, plus any essential caveat —
 NEVER the SVG source itself. If you genuinely cannot make a correct picture of the brief, say exactly
 that in your final message and why.`;
 

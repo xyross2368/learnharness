@@ -17,6 +17,9 @@ const nextConfig: NextConfig = {
 	// The manual copies the docs require — public/ and .next/static — are
 	// done by scripts/build-server.mjs.
 	output: "standalone",
+	// The Windows installer materializes Turbopack's external package links.
+	// Bundle Shiki so its dependencies resolve from their original package scope.
+	transpilePackages: ["shiki"],
 	// SAFETY (empirically verified 2026-09-17): without this, output file
 	// tracing sweeps the repo's real data/ — chat records, graph ledgers —
 	// INTO the standalone bundle. A shipped desktop app would carry the
@@ -71,6 +74,10 @@ const nextConfig: NextConfig = {
 	// import.meta.url resolution inside .next/dev chunks — the live smoke
 	// caught it; unit tests run unbundled and never see it.
 	outputFileTracingIncludes: {
+		"/api/chats/*/study-export": [
+			"node_modules/katex/dist/katex.min.css",
+			"node_modules/katex/dist/fonts/*.woff2",
+		],
 		"*": [
 			// The standalone trace omitted this entire runtime-imported directory
 			// in 0.3.0, so importing puppeteer-core failed before browser startup.

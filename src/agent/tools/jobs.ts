@@ -47,8 +47,9 @@ export const demoInputSchema = Type.Object({
 	title: Type.String({ description: "Short title for the demo card, e.g. 'Damped harmonic oscillator'." }),
 	brief: Type.String({
 		description:
-			"Precise brief for the builder: the concept, the parameters/controls and what each does, the interactions, and the visual style. " +
-			"The builder sees NOTHING else of the lesson — include everything it needs, including necessary formulas and constants.",
+			"Self-contained brief: concept and governing formulas, fixed reference points and axes, every control with range and units, " +
+			"and every point, geometric element, length, angle, or differential slice that moves or resizes. Specify clean typography, " +
+			"live symbolic and numeric readouts, and labels that stay separate across the range. The builder only receives this brief.",
 	}),
 });
 
@@ -126,15 +127,15 @@ const RESEARCH_DESCRIPTION =
 	"as a new message and the lesson resumes from it. Cite the brief's sources when you use them. " +
 	"NEVER use it for things you know cold, internal reasoning, or math.";
 const DEMO_DESCRIPTION =
-	"Dispatch a background sub-agent that BUILDS and headlessly TESTS an interactive teaching instrument — a single-file HTML " +
-	"demo (parameter sweep, simulation, animation, sampling) rendered live in the lesson. Use it when the concept is DYNAMIC: " +
-	"something to sweep, animate, or sample is better experienced than described. " +
-	"The call is ASYNC and fire-and-forget — it resolves immediately and your turn continues; the tested demo arrives later " +
-	"as a new message. Write a precise brief: concept, controls, interactions, style.";
+	"Build and headlessly test a single-file interactive demo rendered in the lesson. Prefer demo for continuous parameters, " +
+	"integration sweeps, moving elements, limiting cases, and parameter trade-offs. If a static figure would freeze an angle, " +
+	"slice position, time, ratio, or other meaningful variable at a sample value, let the learner vary it with demo. " +
+	"Specify fixed references, control ranges, all moving geometry, live readouts, and legible non-overlapping labels. " +
+	"This call is asynchronous. Continue teaching while the demo builds.";
 const VISUAL_DESCRIPTION =
-	"Dispatch a background sub-agent that hand-authors ONE precise SVG figure, renders it, LOOKS at the render, and iterates " +
-	"until correct. Use it for exact spatial pictures auto-layout diagrams can't do: coordinate geometry, number lines, vectors, " +
-	"function plots, physical layouts. For flows/relations/taxonomies write mermaid inline instead. " +
+	"Build one precise static SVG, rendered and inspected by the figure maker. Use for genuinely static geometry with no meaningful " +
+	"variable to sweep, or for annotations on a learner's image or PDF. If a figure would freeze a continuous parameter, integration " +
+	"sweep, moving element, limiting case, or parameter trade-off at a sample value, prefer demo for that explanation. " +
 	"Pass `image` (a learner image file) to have the maker annotate that picture — arrows, outlines, labels — instead. " +
 	"Pass `pdf` ({ path, page }) to annotate a figure on one page of a learner's PDF: the maker crops it from that page itself; " +
 	"name the exact page and describe the figure in the brief so the maker can find it. " +

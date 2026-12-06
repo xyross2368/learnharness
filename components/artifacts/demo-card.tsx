@@ -7,7 +7,11 @@ import { InvertDiscIcon } from "@/components/artifacts/invert-disc";
 import { ChatActionsContext } from "@/components/chat";
 import { downloadFile, slugFilename } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
-import type { ArtifactPartProps, DemoResult } from "@/src/core";
+import { buildDemoSrcDoc, DEMO_THEME_TOKENS, type ArtifactPartProps, type DemoResult } from "@/src/core";
+import { ArtifactFullscreenButton, useArtifactFullscreen } from "@/components/artifact-fullscreen";
+import { ArtifactPinButton } from "@/components/artifact-split-pane";
+
+export { buildDemoSrcDoc, DEMO_BRIDGE_SCRIPT } from "@/src/core";
 
 /**
  * Demo artifact card (W6): while the part is input-available, a job activity
@@ -28,28 +32,15 @@ import type { ArtifactPartProps, DemoResult } from "@/src/core";
 
 // ─── bridge injection + message handling (pure, testable) ───────────────────
 
-export const DEMO_BRIDGE_SCRIPT = `<script>(function(){
-var send=function(m){try{parent.postMessage(m,"*")}catch(e){}};
-var post=function(){
-var b=document.body;
-if(!b){send({type:"demo-resize",height:document.documentElement.scrollHeight});return}
-var h=Math.max(b.scrollHeight,b.getBoundingClientRect().height);
-var cs=getComputedStyle(b);
-h+=(parseFloat(cs.marginTop)||0)+(parseFloat(cs.marginBottom)||0);
-send({type:"demo-resize",height:Math.ceil(h)})
-};
-if(typeof ResizeObserver!=="undefined"){new ResizeObserver(post).observe(document.documentElement)}
-window.addEventListener("resize",post);
-window.addEventListener("load",post);
-window.addEventListener("error",function(e){send({type:"demo-error",message:e.message||String(e)})});
-setTimeout(post,50);
-setTimeout(post,400);
-})();</script>`;
-
-/** Inject the bridge before </body> (or at the end of a body-less document). */
-export function buildDemoSrcDoc(html: string): string {
-	if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${DEMO_BRIDGE_SCRIPT}</body>`);
-	return `${html}${DEMO_BRIDGE_SCRIPT}`;
+function syncDemoTheme(frame: HTMLIFrameElement) {
+	const root = document.documentElement;
+	const computed = getComputedStyle(root);
+	const mode = root.classList.contains("light") ? "light" : "dark";
+	const tokens = Object.fromEntries(
+		DEMO_THEME_TOKENS.map((token) => [token, computed.getPropertyValue(`--${token}`).trim()]),
+	);
+	// A sandbox with an opaque origin requires "*" for delivery to its own window.
+	frame.contentWindow?.postMessage({ type: "demo-theme", mode, tokens }, "*");
 }
 
 export interface DemoBridgeState {
@@ -137,7 +128,10 @@ function DemoFrame({
 	initialInverted?: boolean;
 }) {
 	const actions = useContext(ChatActionsContext);
+	const cardRef = useRef<HTMLDivElement | null>(null);
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
+	const fullscreen = useArtifactFullscreen(cardRef);
+	const inViewport = useRef(true);
 	const [state, setState] = useState<DemoBridgeState>(INITIAL_DEMO_BRIDGE_STATE);
 	// Brightness inversion (owner, 2026-10-07): the switch state PERSISTS on
 	// the steer record (details.ui.inverted) — seeded here, written through
@@ -166,11 +160,24 @@ function DemoFrame({
 			setState((prev) => reduceDemoBridgeState(prev, event.data));
 		};
 		window.addEventListener("message", onMessage);
-		return () => window.removeEventListener("message", onMessage);
+		const observer = new MutationObserver(() => {
+			if (iframeRef.current) syncDemoTheme(iframeRef.current);
+		});
+		observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+		const viewport = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(([entry]) => {
+			inViewport.current = !!entry?.isIntersecting;
+			iframeRef.current?.contentWindow?.postMessage({ type: "demo-visibility", visible: inViewport.current }, "*");
+		});
+		if (iframeRef.current) viewport?.observe(iframeRef.current);
+		return () => {
+			window.removeEventListener("message", onMessage);
+			observer.disconnect();
+			viewport?.disconnect();
+		};
 	}, []);
 
 	return (
-		<div className="rounded-xl border bg-card p-4 text-card-foreground" data-testid="demo-card">
+		<div ref={cardRef} className="rounded-xl border bg-card p-4 text-card-foreground fullscreen:overflow-auto fullscreen:rounded-none" data-testid="demo-card">
 			{/* Caption header (owner, 2026-10-07): kind label + title in the
 			   label's size/tracking (title normal-case, foreground) — the
 			   figure card's grammar plus a name. Switch + download far right. */}
@@ -182,6 +189,9 @@ function DemoFrame({
 					<span className="truncate text-xs font-medium tracking-wide text-foreground">{title}</span>
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">
+					{messageId && !fullscreen.expanded && <ArtifactPinButton id={messageId} label="Pin demo in artifact workspace" title={title}
+						content={() => <DemoFrame title={title} html={html} initialInverted={inverted} />} />}
+					<ArtifactFullscreenButton state={fullscreen} noun="demo" />
 					<Toggle
 						checked={inverted}
 						onChange={toggleInverted}
@@ -201,6 +211,7 @@ function DemoFrame({
 					</button>
 				</div>
 			</div>
+			{fullscreen.error && <p role="status" className="mt-2 text-xs text-muted-foreground">{fullscreen.error}</p>}
 			{state.error && (
 				<DemoErrorChip
 					title={title}
@@ -215,19 +226,19 @@ function DemoFrame({
 				// but never touch the app's storage, cookies, or DOM.
 				sandbox="allow-scripts"
 				srcDoc={srcDoc}
+				onLoad={(event) => {
+					syncDemoTheme(event.currentTarget);
+					event.currentTarget.contentWindow?.postMessage({ type: "demo-visibility", visible: inViewport.current }, "*");
+				}}
 				// scrolling OFF (owner, 2026-10-07): the bridge auto-sizes the
 				// iframe to its content, so an internal scrollbar can only appear
 				// before the first resize lands — and a scrollable iframe TRAPS
 				// the wheel (session scrolling stalls over the demo). With
 				// scrolling disabled the wheel chains straight to the session.
 				scrolling="no"
-				className="mt-2 w-full rounded-lg border bg-white"
-				// content-box: the bridge reports the CONTENT height — with the
-				// preflight's border-box the 2px border would eat into it and clip
-				// the bottom of the demo (smoke finding, 2026-10-07).
+				className="mt-2 block w-full rounded-lg border bg-card"
 				style={{
-					height: state.height ?? 360,
-					boxSizing: "content-box",
+					height: (state.height ?? 360) + 2,
 					filter: inverted ? "invert(1) hue-rotate(180deg)" : undefined,
 				}}
 				data-testid="demo-iframe"

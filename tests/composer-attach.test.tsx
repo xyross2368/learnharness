@@ -11,16 +11,17 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Composer } from "../components/composer.tsx";
+import { ChatSessionComposer, Composer } from "../components/composer.tsx";
 import { attachmentPopupPlacement, pathsForFiles } from "../components/attach-files-button.tsx";
-import { restorePathSelection } from "../components/path-input-dom.ts";
+import { BROWSER_NOTICE } from "../components/file-path-drop-zone.tsx";
+import { readPathSelection, restorePathSelection } from "../components/path-input-dom.ts";
 import { quoteFilePath } from "../src/core/file-paths.ts";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => { await cleanup?.(); cleanup = undefined; });
 
-async function fixture({ desktop = true } = {}) {
+async function fixture({ desktop = true, session = false } = {}) {
 	const { window: win, document: doc } = parseHTML("<html><body><div id='root'></div></body></html>");
 	let active: Element = doc.body;
 	Object.defineProperty(doc, "activeElement", { get: () => active });
@@ -60,7 +61,10 @@ async function fixture({ desktop = true } = {}) {
 	let controller!: InteractionLayersController;
 	function Harness() {
 		controller = useInteractionLayers();
-		return <div data-testid="clipping-dock" data-attachment-composer="" style={{ overflow: "hidden" }}><Composer busy={false} value={value} onChange={(next) => { value = next; draw(); }} onSend={() => { sends++; }} onStop={() => {}} canSend /></div>;
+		const props = { busy: false, value, onChange: (next: string) => { value = next; draw(); }, onSend: () => { sends++; }, onStop: () => {} };
+		return <div data-testid="clipping-dock" data-attachment-composer="" style={{ overflow: "hidden" }}>
+			{session ? <ChatSessionComposer {...props} revision={0} sendAllowed dictationActive={false} /> : <Composer {...props} canSend />}
+		</div>;
 	}
 	function draw() { root.render(<InteractionLayersProvider><Harness /></InteractionLayersProvider>); }
 	await act(async () => { draw(); });
@@ -76,6 +80,7 @@ async function fixture({ desktop = true } = {}) {
 	const editor = doc.querySelector<HTMLElement>("[data-file-path-input]")!;
 	return {
 		button: doc.querySelector<HTMLButtonElement>('[data-testid="attach-files"]')!,
+		editor,
 		get value() { return value; },
 		doc,
 		controller,
@@ -87,14 +92,14 @@ async function fixture({ desktop = true } = {}) {
 			await act(async () => { Array.from(doc.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((button) => button.textContent === label)!.click(); });
 		},
 		async resize() { await act(async () => { win.dispatchEvent(new win.Event("resize")); }); },
-		async key(key: string) {
-			const event = Object.assign(new win.Event("keydown", { bubbles: true, cancelable: true }), { key });
+		async key(key: string, modifiers: { ctrlKey?: boolean } = {}) {
+			const event = Object.assign(new win.Event("keydown", { bubbles: true, cancelable: true }), { key, ...modifiers });
 			await act(async () => { controller.captureKeyDown(event as KeyboardEvent); doc.activeElement!.dispatchEvent(event); });
 			return event;
 		},
 		get byteReads() { return byteReads; },
-		file(name: string, path?: string) {
-			const result = new File(["synthetic bytes must never be read"], name, { type: "application/pdf" });
+		file(name: string, path?: string, type = "application/pdf") {
+			const result = new File(["synthetic bytes must never be read"], name, { type });
 			for (const method of ["text", "arrayBuffer", "stream"] as const) {
 				Object.defineProperty(result, method, { value: () => { byteReads++; throw new Error("No file content reads"); } });
 			}
@@ -294,5 +299,57 @@ describe("composer attach button", () => {
 		assert.equal(f.pickerClicks, 0);
 		await f.pick([f.file("a.pdf", "/a.pdf")]);
 		assert.equal(f.value, "readthis");
+	});
+});
+
+describe("session composer quick actions", () => {
+	it("opens the four-choice menu and prepends either editable request without sending", async () => {
+		const f = await fixture({ session: true });
+		f.caret(4);
+		await act(async () => f.button.click());
+		assert.deepEqual(Array.from(f.doc.querySelectorAll('[role="menuitem"]'), item => item.textContent), [
+			"Add photos & files", "Add folder", "Request interactive simulation", "Request diagram / visual",
+		]);
+		await f.choice("Request interactive simulation");
+		assert.equal(f.value, "Please use the demo tool to build an interactive simulation.\n\nreadthis");
+		assert.equal(f.doc.activeElement, f.editor);
+		assert.deepEqual(readPathSelection(f.editor), { anchor: f.value.length, focus: f.value.length });
+		await f.key("z", { ctrlKey: true });
+		assert.equal(f.value, "readthis");
+		assert.deepEqual(readPathSelection(f.editor), { anchor: 4, focus: 4 });
+		await act(async () => f.button.click());
+		await f.choice("Request diagram / visual");
+		assert.equal(f.value, "Please use the visual tool to create a diagram or visual.\n\nreadthis");
+		assert.equal(f.sends, 0);
+	});
+
+	it("desktop picker keeps photos and folders as paths", async () => {
+		const f = await fixture({ session: true });
+		f.caret(8);
+		await act(async () => f.button.click());
+		await f.choice("Add photos & files");
+		assert.equal(f.pickerClicks, 1);
+		await f.pick([f.file("page.png", "/course/page.png", "image/png")]);
+		assert.equal(f.value, `readthis ${quoteFilePath("/course/page.png")}`);
+		assert.equal(f.byteReads, 0);
+		assert.equal(f.doc.querySelector('[data-testid="pending-images"]'), null);
+		f.setFolderResult("/course/exams");
+		await act(async () => f.button.click());
+		await f.choice("Add folder");
+		assert.equal(f.folderCalls, 1);
+		assert.match(f.value, /\/course\/exams/);
+	});
+
+	it("browser offers the prompt actions and keeps the existing desktop-picker notice", async () => {
+		const f = await fixture({ session: true, desktop: false });
+		assert.equal(f.button.getAttribute("aria-disabled"), "false");
+		await act(async () => f.button.click());
+		await f.choice("Add photos & files");
+		assert.equal(f.pickerClicks, 0);
+		assert.equal(f.doc.querySelector('[role="status"]')?.textContent, BROWSER_NOTICE);
+		await act(async () => f.button.click());
+		await f.choice("Request interactive simulation");
+		assert.match(f.value, /^Please use the demo tool/);
+		assert.equal(f.doc.querySelector('[role="status"]'), null);
 	});
 });

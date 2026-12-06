@@ -72,9 +72,60 @@ function readStoredMap(): Record<string, unknown> {
 
 /** The ordinary string projection: non-string values drop. */
 function stringVars(raw: Record<string, unknown>): Record<string, string> {
-	return Object.fromEntries(
-		Object.entries(raw).filter(([, v]) => typeof v === "string") as [string, string][],
-	);
+	const entries: [string, string][] = [];
+	for (const [name, value] of Object.entries(raw)) {
+		if (typeof value !== "string") continue;
+		const decoded = decodeSecret(value);
+		if (decoded !== null) entries.push([name, decoded]);
+	}
+	return Object.fromEntries(entries);
+}
+
+const ENCRYPTED_PREFIX = "enc:v1:";
+
+export interface AuthSecretCodec {
+	encrypt(plaintext: string): string;
+	decrypt(ciphertext: string): string;
+}
+
+export interface SafeStorageLike {
+	isEncryptionAvailable(): boolean;
+	encryptString(plaintext: string): Buffer;
+	decryptString(encrypted: Buffer): string;
+}
+
+let activeCodec: AuthSecretCodec | null = null;
+
+/** Register an optional at-rest secret codec (e.g., Electron safeStorage).
+ *  Passing null restores plaintext 0600 storage for dev/headless mode. */
+export function setAuthSecretCodec(codec: AuthSecretCodec | null): void {
+	activeCodec = codec;
+}
+
+/** Build an AuthSecretCodec backed by Electron's safeStorage API when the OS
+ *  keychain is available; returns null otherwise so callers fall back cleanly. */
+export function createSafeStorageCodec(safeStorage: SafeStorageLike): AuthSecretCodec | null {
+	if (!safeStorage.isEncryptionAvailable()) return null;
+	return {
+		encrypt: (plaintext) => safeStorage.encryptString(plaintext).toString("base64"),
+		decrypt: (ciphertext) => safeStorage.decryptString(Buffer.from(ciphertext, "base64")),
+	};
+}
+
+function decodeSecret(stored: string): string | null {
+	if (!stored.startsWith(ENCRYPTED_PREFIX)) return stored;
+	if (!activeCodec) return null;
+	try {
+		return activeCodec.decrypt(stored.slice(ENCRYPTED_PREFIX.length));
+	} catch {
+		return null;
+	}
+}
+
+function encodeSecret(value: string): string {
+	if (!activeCodec) return value;
+	if (value.startsWith(ENCRYPTED_PREFIX)) return value;
+	return `${ENCRYPTED_PREFIX}${activeCodec.encrypt(value)}`;
 }
 
 /** The flat string→string map, or {} for absent/corrupt/non-object. */
@@ -92,8 +143,11 @@ function readMap(): Record<string, string> {
  *  the mode never exists relaxed on the final path. */
 function writeMap(map: Record<string, unknown>): void {
 	try {
+		const serialized = Object.fromEntries(Object.entries(map).map(([name, value]) => [
+			name, typeof value === "string" && name !== CUSTOM_AUTH_BINDING ? encodeSecret(value) : value,
+		]));
 		fs.mkdirSync(path.dirname(AUTH_FILE), { recursive: true });
-		writeFileAtomicSync(AUTH_FILE, `${JSON.stringify(map, null, "\t")}\n`, { mode: 0o600 });
+		writeFileAtomicSync(AUTH_FILE, `${JSON.stringify(serialized, null, "\t")}\n`, { mode: 0o600 });
 	} catch (error) {
 		throw new AuthStorageError((error as NodeJS.ErrnoException).code);
 	}
@@ -131,7 +185,13 @@ function assertOrdinaryVar(name: string): void {
 /** One immutable file snapshot. Keyless callers never invoke fileKey(). */
 export function readCustomAuth() {
 	const map = readCustomMap();
-	return { binding: parseCustomAuthBinding(map[CUSTOM_AUTH_BINDING]), fileKey: () => map[CUSTOM_PROVIDER.envVar] as string | undefined };
+	return {
+		binding: parseCustomAuthBinding(map[CUSTOM_AUTH_BINDING]),
+		fileKey: () => {
+			const raw = map[CUSTOM_PROVIDER.envVar];
+			return typeof raw === "string" ? (decodeSecret(raw) ?? undefined) : undefined;
+		},
+	};
 }
 /** Replace just the custom pair in ONE existing atomic record write. */
 export function writeCustomAuth(binding: CustomAuthBinding | undefined, fileKey: string | undefined): void {

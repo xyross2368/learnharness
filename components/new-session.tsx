@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
-import { Composer } from "@/components/composer";
+import { Composer, ComposerAttachments } from "@/components/composer";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
 import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -16,8 +16,11 @@ import { StatsBar } from "@/components/stats-bar";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { useComposerDraftAttachments } from "@/components/composer-draft-attachments";
+import { MermaidOverlay, type SessionImage } from "@/components/session-overlay";
 import { SessionStarter } from "@/components/start-session";
-import type { ChatSettings, GraphSnapshot } from "@/src/core";
+import type { ChatSettings, GraphSnapshot, TeachingMode } from "@/src/core";
+import { TeachingModeSwitch } from "@/components/teaching-mode-switch";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
  *  bar lifts — resolved nodes as the learner SAW them at pick time. */
@@ -50,9 +53,12 @@ export async function startDraftSession(
 	picks?: readonly DraftPick[],
 	starter = new SessionStarter(),
 	settingsIdentity?: string,
+	files: readonly File[] = [],
+	teachingMode?: TeachingMode,
+	pastedText?: string[],
 ): Promise<string | null> {
 	const t = text.trim();
-	if (!t) return null;
+	if (!t && !files.length && !pastedText?.length) return null;
 	// THE PICKS RIDE THE CREATE (owner round 10): a practice draft seeded
 	// from the pick bar creates its session WITH the graph context — the
 	// same contract as the home screen's practice send (the marker with
@@ -60,9 +66,11 @@ export async function startDraftSession(
 	return starter.start(
 		mode === "practice"
 			? { title: t, kind: "practice", ...(picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}) }
-			: { title: t },
+			: { title: t, ...(teachingMode === "conversational" ? { teachingMode } : {}) },
 		fetchLike,
 		settingsIdentity,
+		files,
+		pastedText,
 	);
 }
 
@@ -82,17 +90,21 @@ export function DraftShell({
 	picks = [],
 	onOpenPicker,
 	onClearPicks,
+	teachingMode = "guided",
+	onTeachingModeChange,
 	overlay,
 }: {
 	busy: boolean;
 	text: string;
 	onChange: (v: string) => void;
-	onSend: () => void;
+	onSend: (files: readonly File[], pastedText: string[], opened: () => Promise<boolean>) => void;
 	startError?: boolean;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
 	 *  (the practice agent opens; no probing). */
 	mode?: "teach" | "practice";
+	teachingMode?: TeachingMode;
+	onTeachingModeChange?: (mode: TeachingMode) => void;
 	/** The first-run CTA (fix wave chunk B): the same "Set up your models"
 	 *  affordance home carries, rendered above the draft shell — passed by
 	 *  NewSession, which owns the configured state and the SetupDialog. */
@@ -116,6 +128,8 @@ export function DraftShell({
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === "/chat/new", viewKey: "/chat/new", bodyRef });
 	const chromeStyle = useSurfaceChromeStyle(surfaceTarget);
+	const { images: attachments, pasted, storageNotice, discard } = useComposerDraftAttachments("start:new");
+	const [imagePreview, setImagePreview] = useState<SessionImage | null>(null);
 	// Voice dictation (STT wave, 2026-09-17): finals append at the end of the
 	// draft text (via the parent's onChange — the truth lives there); the
 	// strip lives in the stats bar's middle slot.
@@ -132,17 +146,22 @@ export function DraftShell({
 	// round, owner 2026-10-01): the spoken text is deferred in the run's
 	// buffer — Enter must reach the finish-first send, not be gated out by
 	// an empty textarea. Nothing said → the send no-ops.
-	const canSend = text.trim().length > 0 || dictation.active;
+	const canSend = text.trim().length > 0 || dictation.active || attachments.images.length > 0 || pasted.items.length > 0;
 	/* FINISH DICTATION FIRST (owner, 2026-10-01): stop the run, let the
 	 * last finals land through onChange, THEN call the parent's send —
 	 * which reads its REF mirror, so the post-await timing of React's
 	 * re-render cannot eat the dictated tail. */
 	const handleSend = () => {
+		const sendDraft = () => {
+			const images = attachments.capture();
+			const text = pasted.capture();
+			onSend(images.map(image => image.file), text.map(item => item.text), () => discard(images.map(image => image.id), text.map(item => item.id)));
+		};
 		if (dictation.active) {
-			void dictation.finish().then(onSend);
+			void dictation.finish().then(sendDraft);
 			return;
 		}
-		onSend();
+		sendDraft();
 	};
 	/* Run end focuses the composer (owner, 2026-10-01): the hands are on
 	 * the keyboard from the stop — falling edge of `active` only. */
@@ -182,7 +201,9 @@ export function DraftShell({
 									description={
 										mode === "practice"
 											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: "The teacher will open by probing what you already know."
+											: teachingMode === "conversational"
+												? "Ask a question and follow the explanation with whatever you want to understand next."
+												: "The teacher will open by probing what you already know."
 									}
 								/>
 							</ConversationContent>
@@ -191,29 +212,33 @@ export function DraftShell({
 						<div className="bg-background pb-4">
 							<div className={DOCK}>
 								<ComposerActions
-									picker={(picks.length > 0 || mode === "practice") && (
+									picker={picks.length > 0 || mode === "practice" ? (
 										<NodePickerControl count={picks.length} onOpen={onOpenPicker} onClear={onClearPicks} />
+									) : onTeachingModeChange && (
+										<TeachingModeSwitch mode={teachingMode} onChange={onTeachingModeChange} disabled={busy} />
 									)}
 									setup={setupCta}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
-									<Composer
-										busy={busy}
-										value={text}
-										onChange={onChange}
-										onSend={handleSend}
-										onStop={() => {}}
-										canSend={canSend}
-										inputRef={composerInputRef}
-										autoFocus
-										onEscape={dictation.active ? dictation.cancel : undefined}
-										// The opening question, same as the graph view's new-session
-										// input (owner refinement round, 2026-09-24) — no lesson has
-										// started yet, so the composer must not read like one is in
-										// flight.
-										placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
-									/>
+									<ComposerAttachments pendingImages={attachments.images} imageNotice={attachments.notice} onPasteImages={attachments.add}
+										onRemoveImage={id => attachments.remove([id])} onPreviewImage={setImagePreview}
+										pendingText={pasted.items} textNotice={pasted.notice || storageNotice} onPasteText={pasted.paste} onRemoveText={id => pasted.remove([id])}>
+										{(receiveImages, receiveText) => <Composer
+											busy={busy}
+											value={text}
+											onChange={onChange}
+											onSend={handleSend}
+											onStop={() => {}}
+											canSend={canSend}
+											onPasteImages={receiveImages}
+											onPasteText={receiveText}
+											inputRef={composerInputRef}
+											autoFocus
+											onEscape={dictation.active ? dictation.cancel : undefined}
+											placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
+										/>}
+									</ComposerAttachments>
 								</div>
 								<StatsBar
 									dictationSlot={<DictationBar dictation={dictation} />}
@@ -225,6 +250,7 @@ export function DraftShell({
 					<SurfaceRegion target={surfaceTarget}>
 						<div className="contents pointer-events-auto">{overlay}</div>
 					</SurfaceRegion>
+					{imagePreview && <MermaidOverlay image={imagePreview} onClose={() => setImagePreview(null)} />}
 				</div>
 			</div>
 			{/* The floating reopen toggle — pointer-events-none except the
@@ -252,6 +278,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setText(v);
 	};
 	const [busy, setBusy] = useState(false);
+	const [teachingMode, setTeachingMode] = useState<TeachingMode>("guided");
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
 	const [startError, setStartError] = useState(false);
@@ -290,9 +317,9 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [setupOpen, setSetupOpen] = useState(false);
 
-	const send = useCallback(() => {
+	const send = useCallback((files: readonly File[], pastedText: string[], opened: () => Promise<boolean>) => {
 		const draft = textRef.current.trim();
-		if (!draft || startingRef.current) return;
+		if ((!draft && !files.length && !pastedText.length) || startingRef.current) return;
 		if (!configured) {
 			setSetupOpen(true);
 			return;
@@ -316,9 +343,9 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setBusy(true);
 		setStartError(false);
 		void startDraftSession(draft, fetch, mode === "practice" ? "practice" : undefined, mode === "practice" ? picksRef.current : undefined,
-			starterRef.current, JSON.stringify(catalog?.slots.strong))
-			.then((target) => {
-				if (target) router.push(target);
+			starterRef.current, JSON.stringify(catalog?.slots.strong), files, teachingMode, pastedText)
+			.then(async target => {
+				if (target) { await opened(); router.push(target); }
 				else { startingRef.current = false; setBusy(false); }
 			})
 			.catch(() => {
@@ -326,7 +353,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				setBusy(false);
 				setStartError(true);
 			});
-	}, [router, configured, zeroKeys, catalog, mode]);
+	}, [router, configured, zeroKeys, catalog, mode, teachingMode]);
 
 	return (
 		<>
@@ -337,6 +364,8 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				onChange={applyText}
 				onSend={send}
 				mode={mode}
+				teachingMode={teachingMode}
+				onTeachingModeChange={mode === "teach" ? setTeachingMode : undefined}
 				picks={picks}
 				onOpenPicker={openPicker}
 				onClearPicks={() => applyPicks([])}

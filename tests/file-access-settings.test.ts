@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
+import { linkFixtureDirectory, tryLinkFixtureFile } from "./helpers/fixture-links.ts";
 
 // Every store, route and composition-root import sees only these synthetic
 // locations. No real settings, credential files or learning records are used.
@@ -90,11 +91,12 @@ describe("strict persisted file-access policy", () => {
 		await fs.mkdir(SETTINGS_FILE);
 		assert.equal(readFileAccessSettings().ok, false);
 		await fs.rmdir(SETTINGS_FILE);
-		await fs.symlink(path.join(root, "missing-settings.json"), SETTINGS_FILE, "file");
-		assert.equal(readFileAccessSettings().ok, false);
-		await fs.unlink(SETTINGS_FILE);
+		if (tryLinkFixtureFile(path.join(root, "missing-settings.json"), SETTINGS_FILE)) {
+			assert.equal(readFileAccessSettings().ok, false);
+			await fs.unlink(SETTINGS_FILE);
+		}
 		await fs.rmdir(data);
-		await fs.symlink(path.join(root, "missing-data"), data, process.platform === "win32" ? "junction" : "dir");
+		linkFixtureDirectory(path.join(root, "missing-data"), data);
 		try { assert.equal(readFileAccessSettings().ok, false); }
 		finally { await fs.unlink(data); await fs.mkdir(data); }
 	});

@@ -8,6 +8,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import { createFauxCore } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatStore, JobStore } from "../src/core/ports.ts";
+import { linkFixtureDirectory, tryLinkFixtureFile } from "./helpers/fixture-links.ts";
 
 // Set this test process's locations BEFORE importing config/agent modules.
 // Never read or modify the developer's actual home, keys or learning data.
@@ -30,10 +31,6 @@ async function write(relative: string, body = "LH_SYNTHETIC_SECRET_MARKER\n"): P
 	await fs.writeFile(file, body);
 	return file;
 }
-async function link(target: string, alias: string, directory = false): Promise<void> {
-	await fs.symlink(target, alias, directory ? (process.platform === "win32" ? "junction" : "dir") : "file");
-}
-
 await write("home/notes/topic.md", "ordinary study notes\n");
 await write("home/..notes/also.md", "ordinary dot-prefixed notes\n");
 await write("home/.claudette/ok.md", "ordinary lookalike notes\n");
@@ -47,14 +44,19 @@ const uuid = "12345678-1234-4123-8123-123456789abc";
 const authTemp = await write(`keyfiles/custom-keys.json.tmp-${uuid}`);
 for (const name of ["chatgpt", "github-copilot", "xai"]) await write(`keyfiles/${name}-credentials.json.${uuid}.tmp`);
 const targetKey = await write("relocated-token");
-await link(path.join(root, "keyfiles"), path.join(root, "private"), true);
-await link(targetKey, auth);
-await link(path.join(root, "transcripts"), path.join(home, ".claude"), true);
-await link(path.join(home, ".ssh"), path.join(home, "notes", "keys"), true);
-await link(targetKey, path.join(home, "notes", "key-alias"));
-await link(authTemp, path.join(home, "notes", "key-temp-alias"));
-await link(home, path.join(root, "home-alias"), true);
-await link(home, path.join(root, "home-alias-2"), true);
+linkFixtureDirectory(path.join(root, "keyfiles"), path.join(root, "private"));
+const fileLinks = tryLinkFixtureFile(targetKey, auth);
+if (fileLinks) {
+	tryLinkFixtureFile(targetKey, path.join(home, "notes", "key-alias"));
+	tryLinkFixtureFile(authTemp, path.join(home, "notes", "key-temp-alias"));
+} else {
+	await fs.unlink(targetKey);
+	await write("keyfiles/custom-keys.json");
+}
+linkFixtureDirectory(path.join(root, "transcripts"), path.join(home, ".claude"));
+linkFixtureDirectory(path.join(home, ".ssh"), path.join(home, "notes", "keys"));
+linkFixtureDirectory(home, path.join(root, "home-alias"));
+linkFixtureDirectory(home, path.join(root, "home-alias-2"));
 await write("keyfiles/data/chats/session.json", "synthetic learning conversation\n");
 await write("keyfiles/logs/main.log", "ordinary synthetic app log\n");
 await write("keyfiles/custom-keys.json.backup-not-managed", "ordinary file\n");
@@ -82,8 +84,8 @@ const denied = /Access denied: .* is a protected location/;
 
 describe("source access: configured credentials only", () => {
 	const protectedFiles = [
-		auth, targetKey, path.join(home, "notes", "key-alias"),
-		authTemp, `${auth}.tmp-${uuid}`, path.join(home, "notes", "key-temp-alias"),
+		auth, authTemp, `${auth}.tmp-${uuid}`,
+		...(fileLinks ? [targetKey, path.join(home, "notes", "key-alias"), path.join(home, "notes", "key-temp-alias")] : []),
 		...(["chatgpt", "github-copilot", "xai"].flatMap((name) => [
 			path.join(root, "private", `${name}-credentials.json`),
 			path.join(root, "keyfiles", `${name}-credentials.json`),
@@ -170,8 +172,8 @@ describe("source access: canonical roots and all tool paths", () => {
 	it("a broken protected root does not disable ordinary reads, while source loops are never opened unchecked", async () => {
 		const protectedLoop = path.join(home, ".gemini");
 		const ordinaryLoop = path.join(home, "notes", "loop");
-		await link(protectedLoop, protectedLoop, true);
-		await link(ordinaryLoop, ordinaryLoop, true);
+		linkFixtureDirectory(protectedLoop, protectedLoop);
+		linkFixtureDirectory(ordinaryLoop, ordinaryLoop);
 		try {
 			assert.match(await text(readTool, { path: "notes/topic.md" }), /ordinary study notes/);
 			await assert.rejects(readTool.execute!("s", { path: protectedLoop }), denied);
@@ -184,9 +186,10 @@ describe("source access: canonical roots and all tool paths", () => {
 
 	it("uses the checked target for an ordinary file alias, and preserves missing-file errors", async () => {
 		const alias = path.join(home, "notes", "topic-alias");
-		await link(path.join(home, "notes", "topic.md"), alias);
-		assert.equal(resolveSourcePath(alias), path.join(home, "notes", "topic.md"));
-		assert.match(await text(readTool, { path: alias }), /ordinary study notes/);
+		if (tryLinkFixtureFile(path.join(home, "notes", "topic.md"), alias)) {
+			assert.equal(resolveSourcePath(alias), path.join(home, "notes", "topic.md"));
+			assert.match(await text(readTool, { path: alias }), /ordinary study notes/);
+		}
 		await assert.rejects(readTool.execute!("s", { path: "notes/absent" }), /ENOENT/);
 		await assert.rejects(readTool.execute!("s", { path: "notes/keys/absent" }), denied);
 	});
@@ -195,9 +198,8 @@ describe("source access: canonical roots and all tool paths", () => {
 		it(`denies ${name} outside home, including through a differently named alias`, async () => {
 			const file = path.join(root, "elsewhere", name);
 			const alias = path.join(home, "notes", `alias-${name}`);
-			await link(file, alias);
 			await assert.rejects(readTool.execute!("s", { path: file }), denied);
-			await assert.rejects(readTool.execute!("s", { path: alias }), denied);
+			if (tryLinkFixtureFile(file, alias)) await assert.rejects(readTool.execute!("s", { path: alias }), denied);
 		});
 	}
 
@@ -268,9 +270,9 @@ describe("source access: case-sensitive home-location variants", () => {
 		await write("variant-vault/key", "CASE_VARIANT_SECRET\n");
 		await write("variant-cloud-vault/key", "CASE_VARIANT_SECRET\n");
 		await fs.rename(ssh, saved);
-		await link(vault, upperSsh, true);
+		linkFixtureDirectory(vault, upperSsh);
 		await fs.mkdir(upperConfig);
-		await link(cloudVault, path.join(upperConfig, "GCLOUD"), true);
+		linkFixtureDirectory(cloudVault, path.join(upperConfig, "GCLOUD"));
 		const native = realpathSync.native;
 		// Make the missing lowercase spellings genuinely miss even on the
 		// host's case-insensitive volume. All other IO uses the real synthetic
@@ -318,7 +320,7 @@ describe("source access: credential case aliases on the fixture filesystem", () 
 			path.join(root, "keyfiles", "CHATGPT-CREDENTIALS.JSON"),
 			path.join(root, "KEYFILES", "github-copilot-credentials.json"),
 			path.join(root, "KEYFILES", "XAI-CREDENTIALS.JSON"),
-			path.join(root, "RELOCATED-TOKEN"),
+			...(fileLinks ? [path.join(root, "RELOCATED-TOKEN")] : []),
 			path.join(root, "KEYFILES", ".auth.json.tmp-123"),
 			path.join(root, "KEYFILES", `chatgpt-credentials.json.${uuid}.tmp`),
 			path.join(root, "KEYFILES", `CUSTOM-KEYS.JSON.tmp-${uuid}`),
@@ -351,8 +353,10 @@ describe("source access: credential case aliases on the fixture filesystem", () 
 				assert.match(pdf.brief, /^PDF failed: Access denied:/);
 			}
 		} finally {
-			await fs.unlink(auth);
-			await link(targetKey, auth);
+			if (fileLinks) {
+				await fs.unlink(auth);
+				assert.ok(tryLinkFixtureFile(targetKey, auth));
+			}
 		}
 	});
 });

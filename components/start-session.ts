@@ -1,8 +1,9 @@
-import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningPrompt } from "./opening-prompt";
+import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningImages, stashOpeningPrompt } from "./opening-prompt";
 
 interface SessionCreation {
 	title: string;
 	kind?: "practice";
+	teachingMode?: "conversational";
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
 }
 
@@ -13,7 +14,7 @@ interface SessionCreation {
 export class SessionStarter {
 	private created?: { identity: string; id: string };
 
-	async start(body: SessionCreation, fetchLike: typeof fetch, settingsIdentity?: string): Promise<string> {
+	async start(body: SessionCreation, fetchLike: typeof fetch, settingsIdentity?: string, images: readonly File[] = [], pastedText?: string[]): Promise<string> {
 		const identity = JSON.stringify([body, settingsIdentity]);
 		if (this.created?.identity !== identity) {
 			if (this.created) clearOpeningPrompt(this.created.id);
@@ -28,7 +29,8 @@ export class SessionStarter {
 			if (typeof result.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(result.id)) throw new Error(OPENING_PROMPT_FAILURE);
 			this.created = { identity, id: result.id };
 		}
-		if (!stashOpeningPrompt(this.created.id, body.title)) throw new Error(OPENING_PROMPT_FAILURE);
+		if (!stashOpeningPrompt(this.created.id, body.title, false, images.length > 0, pastedText)) throw new Error(OPENING_PROMPT_FAILURE);
+		await stashOpeningImages(this.created.id, images);
 		return `/chat/${this.created.id}`;
 	}
 }

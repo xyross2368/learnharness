@@ -98,6 +98,8 @@ async function subagentSummarizer(prompt: string, engine: PiEngine): Promise<{ s
 /** Everything the service needs from its host (chat-handler wires the
  *  production versions; tests inject). */
 export interface CompactionDeps {
+	/** Explicit learner action can compact before the automatic threshold. */
+	force?: boolean;
 	/** Eligibility only for NEW runs; structural waits still apply. */
 	canStart?: () => boolean;
 	chatStore: ChatStore;
@@ -194,7 +196,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	const messages = record.messages;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
 	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
-	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
+	if (!deps.force && tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
 
 	const cut = compactionCutIndex(messages, undefined, model);
 	if (cut <= 0 || cut >= messages.length) return; // no history can be dropped
@@ -323,7 +325,7 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
-	if (projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model) <= deps.thresholdTokens) return;
+	if (!deps.force && projectedContextTokens(deps.projectMessages?.(record) ?? record.messages, deps.systemPromptTokens, model) <= deps.thresholdTokens) return;
 	const admitted = state().inFlight.get(chatId);
 	if (admitted) {
 		await admitted;

@@ -36,6 +36,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SOURCE_STANDALONE = path.join(ROOT, ".next", "standalone");
@@ -47,8 +48,8 @@ const RUNTIME = ELECTRON_MODE ? createRequire(import.meta.url)("electron") : pro
 
 const POLL_MS = 500;
 const BOOT_TIMEOUT_MS = 30_000;
-/** GET-only probes — the routes that exercised today's failure class. */
-const PROBES = ["/api/graph", "/api/models", "/api/settings", "/api/plugins"];
+/** GET-only probes for server-rendered pages and API routes. */
+const PROBES = ["/chat/new", "/api/graph", "/api/models", "/api/settings", "/api/plugins"];
 
 if (!fs.existsSync(path.join(SOURCE_STANDALONE, "server.js"))) {
 	console.error("[smoke-server] .next/standalone/server.js missing — run next build first.");
@@ -87,9 +88,10 @@ async function main() {
 	// dependencies cannot resolve upward into development node_modules.
 	if (ISOLATED_MODE) {
 		isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-isolated-server-"));
-		// Preserve Next's relative external-package links. cpSync otherwise
-		// rewrites them to absolute links back into the original checkout.
-		fs.cpSync(SOURCE_STANDALONE, path.join(isolatedRoot, "standalone"), { recursive: true, verbatimSymlinks: true });
+		// Windows installers materialize external packages linked by Next.
+		// Preserve relative links on platforms that ship them as links.
+		const dereference = process.platform === "win32";
+		fs.cpSync(SOURCE_STANDALONE, path.join(isolatedRoot, "standalone"), { recursive: true, dereference, verbatimSymlinks: !dereference });
 	}
 	const standalone = isolatedRoot ? path.join(isolatedRoot, "standalone") : SOURCE_STANDALONE;
 	const server = path.join(standalone, "server.js");
@@ -114,7 +116,7 @@ async function main() {
 		fs.writeFileSync(guard, `import {registerHooks} from 'node:module'; import {realpathSync} from 'node:fs'; import path from 'node:path'; import {fileURLToPath} from 'node:url';
 const roots = ${JSON.stringify([standalone, path.join(home, "data", "plugins")])}.map(p=>realpathSync(p));
 registerHooks({resolve(specifier,context,next){ const result=next(specifier,context); if(result.url.startsWith('file:')) { const file=realpathSync(fileURLToPath(result.url)); if(!roots.some(root=>file===root || file.startsWith(root+path.sep))) throw new Error('Import escaped standalone/plugin payload: '+file); } return result; }});`);
-		imports.push("--import", guard);
+		imports.push("--import", pathToFileURL(guard).href);
 	}
 
 	const tail = []; // rolling log tail for failure diagnosis

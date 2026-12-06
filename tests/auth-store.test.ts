@@ -21,7 +21,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "lh-auth-store-"));
 process.env.LH_AUTH_FILE = path.join(TMP, "auth.json");
 
 // Import AFTER the env redirect — module-load-bound seam.
-const { authStore, readCustomAuth } = await import("../src/store/auth.ts");
+const { authStore, readCustomAuth, createSafeStorageCodec, setAuthSecretCodec } = await import("../src/store/auth.ts");
 const { CUSTOM_AUTH_BINDING } = await import("../src/core/custom-provider-auth.ts");
 const { CUSTOM_PROVIDER } = await import("../src/core/auth-keys.ts");
 const { AUTH_FILE } = await import("../config.ts");
@@ -41,7 +41,7 @@ describe("AuthStore adapter", () => {
 		assert.equal(authStore.authVars().OPENROUTER_API_KEY, "sk-or-v1-abc");
 	});
 
-	it("the file is mode 0600 (secrets), also after rewrites", () => {
+	it("the file is mode 0600 (secrets), also after rewrites", { skip: process.platform === "win32" && "Windows does not expose POSIX mode bits" }, () => {
 		authStore.setAuthVar("DEEPGRAM_API_KEY", "d".repeat(40));
 		const first = fs.statSync(AUTH_FILE).mode & 0o777;
 		assert.equal(first, 0o600);
@@ -179,5 +179,53 @@ describe("AuthStore adapter", () => {
 		assert.deepEqual(readCustomAuth().binding, binding);
 		assert.equal(readCustomAuth().fileKey(), "synthetic-custom-key");
 		assert.equal(authStore.authVars().FUTURE_OBJECT, undefined, "ordinary reads still project strings only");
+	});
+});
+
+describe("AuthStore at-rest secret codec", () => {
+	it("encrypts stored values on disk, migrates plaintext lazily, and round-trips cleanly", () => {
+		const fakeSafeStorage = {
+			isEncryptionAvailable: () => true,
+			encryptString: (s: string) => Buffer.from(`wrapped:${s}`, "utf8"),
+			decryptString: (b: Buffer) => {
+				const text = b.toString("utf8");
+				assert.ok(text.startsWith("wrapped:"));
+				return text.slice("wrapped:".length);
+			},
+		};
+		const codec = createSafeStorageCodec(fakeSafeStorage);
+		assert.ok(codec !== null);
+
+		// Legacy plaintext file written before encryption was enabled
+		fs.writeFileSync(AUTH_FILE, JSON.stringify({ LEGACY_KEY: "plain-old-secret" }), { mode: 0o600 });
+		setAuthSecretCodec(codec);
+		try {
+			// Legacy plaintext remains readable before rewrite
+			assert.equal(authStore.authVars().LEGACY_KEY, "plain-old-secret");
+
+			// Next write encrypts both new and lazily migrated keys on disk
+			authStore.setAuthVar("OPENROUTER_API_KEY", "sk-or-v1-secret");
+			const onDisk = JSON.parse(fs.readFileSync(AUTH_FILE, "utf8")) as Record<string, string>;
+			assert.ok(onDisk.OPENROUTER_API_KEY?.startsWith("enc:v1:"));
+			assert.ok(onDisk.LEGACY_KEY?.startsWith("enc:v1:"));
+			assert.ok(!onDisk.OPENROUTER_API_KEY?.includes("sk-or-v1-secret"));
+
+			// Decrypted read returns original values
+			assert.deepEqual(authStore.authVars(), {
+				LEGACY_KEY: "plain-old-secret",
+				OPENROUTER_API_KEY: "sk-or-v1-secret",
+			});
+		} finally {
+			setAuthSecretCodec(null);
+		}
+	});
+
+	it("returns null from createSafeStorageCodec when OS keychain encryption is unavailable", () => {
+		const unavailable = createSafeStorageCodec({
+			isEncryptionAvailable: () => false,
+			encryptString: () => Buffer.alloc(0),
+			decryptString: () => "",
+		});
+		assert.equal(unavailable, null);
 	});
 });

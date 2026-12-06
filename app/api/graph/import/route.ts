@@ -74,9 +74,11 @@ async function readNotesFile(file: File): Promise<NotesFile> {
 		case "converted": {
 			const text = joinPages(pdf.pages);
 			if (!text) return { kind: "refused", error: "OCR not supported yet." };
+			const ocrCount = pdf.pages.filter((page) => page.kind === "text" && page.source === "ocr").length;
 			const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
+			const ocrNote = ocrCount > 0 ? ` Transcribed ${ocrCount} scanned ${ocrCount === 1 ? "page" : "pages"} via OCR.` : "";
 			const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}; OCR is not supported.` : "";
-			return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}` };
+			return { kind: "notes", text, notice: `Scanned pages may have errors.${ocrNote}${omission}` };
 		}
 	}
 }

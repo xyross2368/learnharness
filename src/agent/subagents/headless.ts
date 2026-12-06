@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { standardFontsDir } from "./pdf-ops";
 import { svgImageSource } from "../../../lib/svg-image-source";
+import { withDemoTheme } from "../../core/demo-frame.ts";
 
 /**
  * Verification engines for sub-agents: demos use the app's own Electron
@@ -27,6 +28,8 @@ export interface DemoRunResult {
 	pageErrors: string[];
 	/** Network requests that failed (CDN scripts that didn't load, …). */
 	failedRequests: string[];
+	/** Empty or horizontally overflowing content at the checked viewport widths. */
+	layoutProblems?: string[];
 	/** Value of the optional probe expression, when requested and successful. */
 	probeResult?: unknown;
 	/** True when nothing above recorded anything. */
@@ -376,6 +379,8 @@ export async function runDemoOnPage(page: import("puppeteer-core").Page, html: s
 	const consoleErrors: string[] = [];
 	const pageErrors: string[] = [];
 	const failedRequests: string[] = [];
+	const layoutProblems: string[] = [];
+	const originalViewport = page.viewport();
 	let probeResult: unknown;
 	let probed = false;
 
@@ -390,8 +395,26 @@ export async function runDemoOnPage(page: import("puppeteer-core").Page, html: s
 	try {
 		let cleanup: (() => Promise<void>) | undefined;
 		try {
-			cleanup = await loadIsolatedPage(page, html);
+			await page.setViewport({ ...originalViewport, width: 840, height: 720 });
+			cleanup = await loadIsolatedPage(page, withDemoTheme(html));
 			await new Promise((resolve) => setTimeout(resolve, settleMs));
+			for (const width of [840, 320]) {
+				if (width !== 840) await page.setViewport({ ...originalViewport, width, height: 720 });
+				const layout = await page.evaluate(async () => {
+					// Give a responsive canvas its ResizeObserver and animation-frame callbacks.
+					await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+					const root = document.documentElement;
+					return {
+						contentHeight: document.body?.getBoundingClientRect().height ?? 0,
+						scrollWidth: Math.max(root.scrollWidth, document.body?.scrollWidth ?? 0),
+						clientWidth: root.clientWidth,
+					};
+				});
+				if (layout.contentHeight <= 0) layoutProblems.push(`${width}px viewport: demo body has zero height`);
+				if (layout.scrollWidth > layout.clientWidth) {
+					layoutProblems.push(`${width}px viewport: horizontal overflow (${layout.scrollWidth}px content in ${layout.clientWidth}px)`);
+				}
+			}
 			if (opts.probe) {
 				try {
 					probeResult = await page.evaluate(opts.probe);
@@ -405,6 +428,7 @@ export async function runDemoOnPage(page: import("puppeteer-core").Page, html: s
 			pageErrors.push(err instanceof Error ? err.message : String(err));
 		} finally {
 			await cleanup?.();
+			await page.setViewport(originalViewport);
 		}
 	} finally {
 		page.off("console", onConsole);
@@ -416,8 +440,9 @@ export async function runDemoOnPage(page: import("puppeteer-core").Page, html: s
 		consoleErrors,
 		pageErrors,
 		failedRequests,
+		...(layoutProblems.length ? { layoutProblems } : {}),
 		...(probed ? { probeResult } : {}),
-		ok: consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0,
+		ok: consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0 && layoutProblems.length === 0,
 	};
 }
 

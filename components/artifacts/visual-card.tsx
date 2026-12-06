@@ -8,9 +8,10 @@ import { Toggle } from "@/components/settings/controls";
 import { useSessionMermaid } from "@/components/session-overlay";
 import { downloadFile } from "@/components/artifacts/download";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
-import { SvgImage } from "@/components/artifacts/svg-image";
+import { isThemeAwareSvg, SvgImage } from "@/components/artifacts/svg-image";
 import { embedLearnerImage, type ArtifactPartProps, type VisualResult } from "@/src/core";
 import { useImageSnapshot } from "./use-image-snapshot";
+import { ArtifactPinButton } from "@/components/artifact-split-pane";
 
 /**
  * Visual artifact card (W6 → ack protocol): the tool part's output is the
@@ -96,6 +97,7 @@ export function VisualOutputCard({
 		);
 	}
 	if (result.image && !snapshot.image) return <div className="my-4 text-sm text-muted-foreground" role="status">{snapshot.failed ? "Image snapshot could not be loaded." : "Loading image…"}</div>;
+	const adaptive = invertible && isThemeAwareSvg(svg);
 	return (
 		/* NO CARD CHROME (owner round, 2026-10-07): the figure is document
 		   material — no border, no padding box. Image first, then the CAPTION
@@ -117,11 +119,7 @@ export function VisualOutputCard({
 			   white→black together with the strokes; transparent areas ARE the
 			   backing. */}
 			<div
-				className={
-					!invertible || natural !== null
-						? "w-fit max-w-full overflow-hidden rounded-lg bg-white"
-						: "w-full overflow-hidden rounded-lg bg-white"
-				}
+				className={`${!invertible || natural !== null ? "w-fit max-w-full" : "w-full"} overflow-hidden rounded-lg ${adaptive ? "bg-card" : "bg-white"}`}
 				style={{ filter: shownInverted ? "invert(1) hue-rotate(180deg)" : undefined }}
 				data-testid="visual-svg"
 			>
@@ -140,8 +138,12 @@ export function VisualOutputCard({
 					? "mt-2 flex w-0 min-w-full flex-wrap items-center justify-between gap-2"
 					: "mt-2 flex items-center justify-between gap-2"
 			}>
-				<div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Figure</div>
+				{adaptive && result.notes?.trim()
+					? <p className="min-w-0 text-sm text-muted-foreground">{result.notes}</p>
+					: <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Figure</div>}
 				<div className={!invertible ? "ml-auto flex items-center gap-1.5" : "flex items-center gap-1.5"}>
+					{messageId && <ArtifactPinButton id={messageId} label="Pin figure in artifact workspace" title="Figure"
+						content={() => <VisualOutputCard output={output} initialInverted={inverted} />} />}
 					{/* The invert affordance (owner round, 2026-10-07): the disc IS
 					    the half-filled contrast circle; the tooltip names it. */}
 					{invertible && (

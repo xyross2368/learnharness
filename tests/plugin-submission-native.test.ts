@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { randomFillSync } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { createCanvas } from "@napi-rs/canvas";
 import { Type } from "typebox";
@@ -107,6 +108,26 @@ test("image preparation reuses the processor defaults when the actual engine has
 	const [prepared] = (await prepareSubmissionImages([image(2101, 2)], { model: noOverride }))!;
 	assert.deepEqual(dimensions(prepared!), [2000, 2]);
 	assert(prepared!.data.length < 4.5 * 1024 * 1024);
+});
+
+test("composer image preparation caps both dimensions and base64 before the provider sees a batch", async () => {
+	const wide = image(2400, 600);
+	const canvas = createCanvas(1024, 768);
+	const ctx = canvas.getContext("2d");
+	const pixels = ctx.createImageData(1024, 768);
+	randomFillSync(pixels.data);
+	for (let offset = 3; offset < pixels.data.length; offset += 4) pixels.data[offset] = 255;
+	ctx.putImageData(pixels, 0, 0);
+	const noisy: ImageContent = { type: "image", mimeType: "image/png", data: canvas.toBuffer("image/png").toString("base64") };
+	const cap = 2 * 1024 * 1024;
+	assert.ok(noisy.data.length > cap);
+	const permissive = { ...model, inputLimits: { images: { resize: { maxWidth: 4096, maxHeight: 4096, maxBytes: 5 * 1024 * 1024 } } } };
+	const [resized, compressed] = (await prepareSubmissionImages([wide, noisy], { model: permissive }, "composer"))!;
+	assert.deepEqual(dimensions(resized!), [2000, 500]);
+	assert.ok(compressed!.data.length <= cap);
+	const [stricter] = (await prepareSubmissionImages([wide], { model }, "composer"))!;
+	assert.ok(dimensions(stricter!).every(side => side <= 2));
+	assert.ok(stricter!.data.length <= model.inputLimits.images.resize.maxBytes);
 });
 
 test("new turn admission uses the actual Strong conversation engine for prober, teacher and practice and persists normalized native bytes", async () => {
@@ -254,7 +275,7 @@ test("steer HTTP route distinguishes stale replacements from the ordinary settle
 			const response = await duringProcessing(() => {
 				if (settled) unregisterLiveAgent(chat.id);
 				else registerLiveAgent(chat.id, { state: { model }, steer() { throw new Error("must not retarget"); } } as unknown as Agent);
-			}, () => POST(new Request("http://fixture/steer", { method: "POST", body: JSON.stringify({ input: { type: "steer", id: "steer-route", text: "", images: [image()] } }) }), { params: Promise.resolve({ id: chat.id }) }));
+			}, () => POST(new Request(`http://localhost/api/chats/${chat.id}/steer`, { method: "POST", body: JSON.stringify({ input: { type: "steer", id: "steer-route", text: "", images: [image()] } }) }), { params: Promise.resolve({ id: chat.id }) }));
 			assert.equal(response.status, settled ? 409 : 412);
 			if (!settled) assert.equal((await response.json()).code, "submission-stale");
 		} finally { unregisterLiveAgent(chat.id); discardChatDeliveries(chat.id); }

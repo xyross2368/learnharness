@@ -8,9 +8,14 @@ import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/legacy/build/pdf
  */
 
 export type PdfPage =
-	| { kind: "text"; number: number; markdown: string }
+	| { kind: "text"; number: number; markdown: string; source?: "ocr" }
 	| { kind: "image-only"; number: number }
 	| { kind: "empty"; number: number };
+
+/** Optional OCR fallback invoked ONLY for pages that have no embedded text
+ *  layer and draw at least one image. Return trimmed Markdown, or null to
+ *  leave the page marked image-only. */
+export type PdfPageOcr = (page: PDFPageProxy, pageNumber: number, signal?: AbortSignal) => Promise<string | null>;
 
 type TextContentItem = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>["items"][number];
 
@@ -261,7 +266,12 @@ function toMarkdown(blocks: readonly Block[]): string {
 
 /** Convert the given pages (default: all). Formatting is page-local so search and selected reads agree.
  * Cancellation is checked around asynchronous page work, not during synchronous pdfjs/formatting work. */
-export async function documentToMarkdown(doc: PDFDocumentProxy, pageNumbers?: readonly number[], signal?: AbortSignal): Promise<PdfPage[]> {
+export async function documentToMarkdown(
+	doc: PDFDocumentProxy,
+	pageNumbers?: readonly number[],
+	signal?: AbortSignal,
+	options?: { ocrPage?: PdfPageOcr },
+): Promise<PdfPage[]> {
 	signal?.throwIfAborted();
 	const numbers = pageNumbers ?? Array.from({ length: doc.numPages }, (_, i) => i + 1);
 	const pages: PageScan[] = [];
@@ -276,7 +286,25 @@ export async function documentToMarkdown(doc: PDFDocumentProxy, pageNumbers?: re
 		signal?.throwIfAborted();
 		const number = p.page.pageNumber;
 		if (!p.lines.length) {
-			out.push({ kind: (await drawsImage(p.page, signal)) ? "image-only" : "empty", number });
+			if (!(await drawsImage(p.page, signal))) {
+				out.push({ kind: "empty", number });
+				continue;
+			}
+			if (options?.ocrPage) {
+				try {
+					const transcribed = await options.ocrPage(p.page, number, signal);
+					signal?.throwIfAborted();
+					const markdown = transcribed?.trim();
+					if (markdown) {
+						out.push({ kind: "text", number, markdown, source: "ocr" });
+						continue;
+					}
+				} catch (error) {
+					if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+					// Best-effort OCR: a single page failure falls back to image-only rather than failing the whole PDF.
+				}
+			}
+			out.push({ kind: "image-only", number });
 			continue;
 		}
 		// Judge the body below the page's largest size (often its title), falling

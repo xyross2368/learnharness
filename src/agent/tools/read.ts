@@ -4,7 +4,8 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute, type ImageFileResult } from "../tool-execute.ts";
 import { resolveSourcePath } from "./fs-shared.ts";
-import { detectSupportedImageMimeTypeFromFile, processImage } from "../image-processing/index.ts";
+import { detectSupportedImageMimeType, processImage } from "../image-processing/index.ts";
+import { looksLikeLegacyOffice, looksLikeZip, MAX_ARCHIVE_BYTES, readDocument, readZipEntry, type ReadableDocument } from "./documents/index.ts";
 
 /**
  * The read tool — sources v0 (2026-09): a Node port of pi's read semantics
@@ -33,6 +34,8 @@ import { detectSupportedImageMimeTypeFromFile, processImage } from "../image-pro
 
 const MAX_LINES = 2000;
 const MAX_BYTES = 50 * 1024;
+export const MAX_DOCUMENT_IMAGES = 8;
+const ENTRY_SEPARATOR = "!/";
 
 const readInput = Type.Object({
 	path: Type.String({ minLength: 1, description: "Path to the file to read (relative or absolute)" }),
@@ -120,12 +123,11 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 	return {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50.0KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. File access settings and protected-location denials apply; use ls without a path to discover allowed folders when restricted.`,
+		description: `Read text, images, modern Office (.docx, .pptx, .xlsx) and OpenDocument (.odt, .odp, .ods) files. Documents return structured text and up to ${MAX_DOCUMENT_IMAGES} embedded pictures per read. A ZIP lists its contents. Read an archive member with "archive.zip!/path/to/file". Text is paginated at 2000 lines or 50 KB per call. Continue with offset when advised. File access settings and protected-location denials apply. Use ls without a path to discover allowed folders when restricted.`,
 		parameters: readInput,
 		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit }, { signal }): Promise<string | ImageFileResult> => {
-			const absolute = resolveSourcePath(rawPath);
-			const mime = await detectSupportedImageMimeTypeFromFile(absolute);
-			const buffer = await fs.readFile(absolute, { signal });
+			const { buffer, name } = await loadReadTarget(rawPath, signal);
+			const mime = detectSupportedImageMimeType(buffer);
 			if (mime) {
 				const processed = await processImage(buffer, mime, { resizeOptions: model?.inputLimits?.images?.resize });
 				signal?.throwIfAborted();
@@ -140,9 +142,77 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 					...(processed.ok ? { images: [{ data: processed.data, mimeType: processed.mimeType }] } : {}),
 				};
 			}
+			const document = readDocument(buffer, name);
+			if (document) return readDocumentPage(document, rawPath, offset, limit, model, signal);
 			return readTextSlice(buffer.toString("utf-8"), offset, limit);
 		}),
 	};
 }
 
 export const readTool = createReadTool();
+
+async function readLocalFile(absolute: string, signal?: AbortSignal): Promise<Buffer> {
+	signal?.throwIfAborted();
+	const file = await fs.open(absolute, "r");
+	try {
+		const header = Buffer.alloc(8);
+		await file.read(header, 0, header.length, 0);
+		if ((looksLikeZip(header) || looksLikeLegacyOffice(header)) && (await file.stat()).size > MAX_ARCHIVE_BYTES) {
+			throw new Error("The document exceeds the 64 MiB file size limit.");
+		}
+		return await file.readFile({ signal });
+	} finally { await file.close(); }
+}
+
+async function loadReadTarget(rawPath: string, signal?: AbortSignal) {
+	const literal = resolveSourcePath(rawPath);
+	if (!rawPath.includes(ENTRY_SEPARATOR) || (await fs.stat(literal).catch(() => null))?.isFile()) {
+		return { buffer: await readLocalFile(literal, signal), name: literal };
+	}
+	const [outer, ...entries] = rawPath.split(ENTRY_SEPARATOR);
+	if (entries.length > 3 || entries.some(entry => !entry)) throw new Error("Choose a member within at most three nested ZIPs.");
+	const name = resolveSourcePath(outer!);
+	let buffer = await readLocalFile(name, signal);
+	let source = name;
+	for (const entry of entries) {
+		signal?.throwIfAborted();
+		if (!looksLikeZip(buffer)) throw new Error(`"${source}" is not an archive or Office document.`);
+		const content = readZipEntry(buffer, entry);
+		if (!content) throw new Error(`No file "${entry}" inside "${source}".`);
+		buffer = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+		source = entry;
+	}
+	return { buffer, name: source };
+}
+
+async function readDocumentPage(document: ReadableDocument, path: string, offset: number | undefined, limit: number | undefined,
+	model?: ReadModel, signal?: AbortSignal): Promise<string | ImageFileResult> {
+	const text = readTextSlice(document.text, offset, limit);
+	if (!document.container || !document.images.size) return text;
+	const ids = [...new Set(Array.from(text.matchAll(/\[image (\d+)\]/g), match => Number(match[1])))].filter(id => document.images.has(id));
+	const images: NonNullable<ImageFileResult["images"]> = [];
+	const attached: number[] = [];
+	const notes: string[] = [];
+	for (const id of ids.slice(0, MAX_DOCUMENT_IMAGES)) {
+		signal?.throwIfAborted();
+		const member = document.images.get(id)!;
+		try {
+			const bytes = readZipEntry(document.container, member, document.entries);
+			const mime = bytes && detectSupportedImageMimeType(bytes);
+			if (!bytes || !mime) { notes.push(`[image ${id}] (${member}) is in a format that cannot be shown.`); continue; }
+			const image = await processImage(bytes, mime, { resizeOptions: model?.inputLimits?.images?.resize });
+			if (!image.ok) { notes.push(`[image ${id}] ${image.message}`); continue; }
+			images.push({ data: image.data, mimeType: image.mimeType });
+			attached.push(id);
+		} catch (error) {
+			signal?.throwIfAborted();
+			notes.push(`[image ${id}] ${(error as Error).message}`);
+		}
+	}
+	signal?.throwIfAborted();
+	if (attached.length) notes.unshift(`Attached pictures, in order: ${attached.map(id => `[image ${id}]`).join(", ")}.`);
+	const remaining = ids.length - MAX_DOCUMENT_IMAGES;
+	if (remaining > 0) notes.push(`${remaining} more ${remaining === 1 ? "picture wasn’t" : "pictures weren’t"} attached. Read the next picture with "${path}${ENTRY_SEPARATOR}${document.images.get(ids[MAX_DOCUMENT_IMAGES]!)}".`);
+	if (images.length && model && !model.input.includes("image")) notes.push("The current model does not support images.");
+	return { text: [text, ...notes].join("\n\n"), ...(images.length ? { images } : {}) };
+}

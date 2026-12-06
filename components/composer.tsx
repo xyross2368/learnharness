@@ -1,12 +1,18 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
+import { eventBinding } from "@/src/core";
 import { cn } from "@/lib/utils";
-import { PathInput } from "@/components/path-input";
-import { AttachFilesButton } from "@/components/attach-files-button";
+import { PathInput, PREPEND_TEXT_EVENT } from "@/components/path-input";
+import { AttachFilesButton, type ComposerToolRequest } from "@/components/attach-files-button";
+import { claimClipboardImages } from "./clipboard-images";
 import { useOptionalInteractionLayers } from "./interaction-layers";
+import type { PendingComposerImage } from "./pending-composer-images";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
+import { useSessionMermaid, type SessionImage } from "./session-overlay";
+import { PendingImageStrip } from "./pending-image-strip";
+import { PastedTextTiles, type StagedPastedText } from "./pasted-text-attachments";
 
 /**
  * The chat composer — content row ONLY (the persistent rounded shell lives in
@@ -40,6 +46,53 @@ export function enterAction(state: {
 	return "none";
 }
 
+export function ComposerAttachments({ pendingImages, imageNotice, onPasteImages, onRemoveImage, onPreviewImage,
+	pendingText, textNotice, onPasteText, onRemoveText, children }: {
+	pendingImages?: readonly PendingComposerImage[];
+	imageNotice?: string;
+	onPasteImages?: (files: File[]) => void;
+	onRemoveImage?: (id: string) => void;
+	onPreviewImage?: (image: SessionImage) => void;
+	pendingText?: readonly StagedPastedText[];
+	textNotice?: string;
+	onPasteText?: (text: string) => boolean;
+	onRemoveText?: (id: string) => void;
+	children: (handleImages?: (files: File[]) => void, handleText?: (text: string) => boolean) => ReactNode;
+}) {
+	const scopeRef = useRef<HTMLDivElement>(null);
+	const controller = useOptionalInteractionLayers();
+	const sessionPreview = useSessionMermaid()?.openImage;
+	const receiveImages = onPasteImages ? (files: File[]) => {
+		if (isInteractionScopeEligible(scopeRef.current, controller)) onPasteImages(files);
+	} : undefined;
+	const receiveText = onPasteText ? (text: string) =>
+		isInteractionScopeEligible(scopeRef.current, controller) && onPasteText(text) : undefined;
+
+	return <div ref={scopeRef} data-testid="session-composer" tabIndex={onPasteImages || onPasteText ? -1 : undefined} className="min-w-0 outline-none"
+		onKeyDown={event => {
+			if ((!onPasteImages && !onPasteText) || !(event.ctrlKey || event.metaKey) || eventBinding(event.nativeEvent) !== "mod+v") return;
+			if (!event.currentTarget.contains(event.target as Node) || !isInteractionScopeEligible(event.currentTarget, controller)) return;
+			// Keep remapped app/plug-in shortcuts from claiming the browser's paste.
+			event.stopPropagation();
+		}}
+		onPaste={event => {
+			// PathInput handles its native event before React's bubbling listener.
+			// This branch covers the focused composer surface and its controls.
+			if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node) || !isInteractionScopeEligible(event.currentTarget, controller)) return;
+			claimClipboardImages(event.nativeEvent, onPasteImages);
+			if (receiveText?.(event.clipboardData.getData("text/plain"))) event.preventDefault();
+		}}>
+		{!!(pendingImages?.length || pendingText?.length) && <div data-testid="composer-attachments" className="flex min-w-0 items-start overflow-x-auto">
+			{!!pendingImages?.length && <PendingImageStrip images={pendingImages} onRemove={onRemoveImage}
+				onPreview={onPreviewImage ?? sessionPreview} className="shrink-0 overflow-visible" />}
+			{!!pendingText?.length && <PastedTextTiles items={pendingText} onRemove={onRemoveText} />}
+		</div>}
+		{imageNotice && <p role="status" className="px-3 pt-1 text-xs text-muted-foreground">{imageNotice}</p>}
+		{textNotice && <p role="status" className="px-3 pt-1 text-xs text-muted-foreground">{textNotice}</p>}
+		{children(receiveImages, receiveText)}
+	</div>;
+}
+
 /**
  * Session composer with local keystroke state. The owning Chat keeps the
  * current draft in a ref for send/dictation, so typing doesn't rerender the
@@ -61,6 +114,14 @@ export function ChatSessionComposer({
 	nextProblem,
 	onNext,
 	pendingInput = false,
+	pendingImages,
+	imageNotice,
+	onPasteImages,
+	onRemoveImage,
+	pendingText,
+	textNotice,
+	onPasteText,
+	onRemoveText,
 }: {
 	busy: boolean;
 	value: string;
@@ -77,31 +138,42 @@ export function ChatSessionComposer({
 	nextProblem?: boolean;
 	onNext?: () => void;
 	pendingInput?: boolean;
+	pendingImages?: readonly PendingComposerImage[];
+	imageNotice?: string;
+	onPasteImages?: (files: File[]) => void;
+	onRemoveImage?: (id: string) => void;
+	pendingText?: readonly StagedPastedText[];
+	textNotice?: string;
+	onPasteText?: (text: string) => boolean;
+	onRemoveText?: (id: string) => void;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
-	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput);
+	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput || !!pendingImages?.length || !!pendingText?.length);
 	const applyDraft = useCallback((next: string) => {
 		setDraft(next);
 		onChange(next);
 	}, [onChange]);
-
-	return (
-		<Composer
+	return <ComposerAttachments pendingImages={pendingImages} imageNotice={imageNotice} onPasteImages={onPasteImages} onRemoveImage={onRemoveImage}
+		pendingText={pendingText} textNotice={textNotice} onPasteText={onPasteText} onRemoveText={onRemoveText}>
+		{(receiveImages, receiveText) => <Composer
 			busy={busy}
 			value={draft}
 			onChange={applyDraft}
 			onSend={onSend}
 			onStop={onStop}
 			canSend={canSend}
+			quickActions
 			autoFocus={autoFocus}
 			inputRef={inputRef}
 			onEscape={onEscape}
 			placeholder={placeholder}
 			nextProblem={nextProblem}
 			onNext={onNext}
-		/>
-	);
+			onPasteImages={receiveImages}
+			onPasteText={receiveText}
+		/>}
+	</ComposerAttachments>;
 }
 
 export function Composer({
@@ -119,6 +191,9 @@ export function Composer({
 	onNext,
 	defaultDropTarget = true,
 	fileInsertion = true,
+	onPasteImages,
+	onPasteText,
+	quickActions = false,
 }: {
 	busy: boolean;
 	value: string;
@@ -147,6 +222,9 @@ export function Composer({
 	/** Neutral plugin composers opt out without changing core defaults. */
 	defaultDropTarget?: boolean;
 	fileInsertion?: boolean;
+	onPasteImages?: (files: File[]) => void;
+	onPasteText?: (text: string) => boolean;
+	quickActions?: boolean;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const act = () => {
@@ -157,6 +235,11 @@ export function Composer({
 	};
 	const ownInputRef = useRef<HTMLDivElement>(null);
 	const editorRef = inputRef ?? ownInputRef;
+	const requestTool = (tool: ComposerToolRequest) => {
+		const text = tool === "demo" ? "Please use the demo tool to build an interactive simulation."
+			: "Please use the visual tool to create a diagram or visual.";
+		editorRef.current?.dispatchEvent(new CustomEvent(PREPEND_TEXT_EVENT, { detail: `${text}\n\n` }));
+	};
 	return (
 		<form
 			data-testid="composer"
@@ -172,6 +255,8 @@ export function Composer({
 				onValueChange={onChange}
 				defaultDropTarget={defaultDropTarget}
 				fileInsertion={fileInsertion}
+				onPasteImages={onPasteImages}
+				onPasteText={onPasteText}
 				onKeyDown={(e) => {
 					if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
 					// Esc ends dictation before anything else Esc might someday mean
@@ -197,7 +282,7 @@ export function Composer({
 				autoFocus={autoFocus}
 				className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 			/>
-			<AttachFilesButton editorRef={editorRef} />
+			<AttachFilesButton editorRef={editorRef} onRequestTool={quickActions ? requestTool : undefined} />
 			{/* The button follows the text (owner report 2026-10-03): while
 				 a turn runs WITH text typed it stays the SEND affordance
 				 (click = steer — steering must be clickable, not Enter-only);

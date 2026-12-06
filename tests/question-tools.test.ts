@@ -201,7 +201,7 @@ describe("the prober's quiz: no nodeId field at all", () => {
 		const chatId = newChat("Prober: registry");
 		const tools = createProberTools({ chatId, chatStore, deliver: () => {}, jobStore, spawn: () => {} });
 		// Fix wave (2026-09-20): the owner ruling adds research + pdf dispatch
-		// to the probe phase's registry (demo/visual stay teach-only).
+		// to the probe phase's registry (which excludes demo and visual).
 		assert.deepEqual(Object.keys(tools).sort(), [
 			"ask_user_question", "find", "grep", "ls", "pdf", "probe", "probe_done", "read", "research",
 		]);

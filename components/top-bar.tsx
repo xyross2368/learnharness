@@ -42,6 +42,15 @@
 
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { SidebarToggle } from "@/components/sidebar";
+import type { PlanProgress } from "@/src/core";
+
+export function SessionPlanMeter({ completed, total, currentLabel }: PlanProgress) {
+	return <>
+		<span aria-hidden>Plan {completed}/{total}</span>
+		<progress className="h-1 w-9 accent-primary" value={completed} max={total}
+			aria-label="Study plan progress" aria-valuetext={currentLabel ? `${completed} of ${total}, current topic ${currentLabel}` : `${completed} of ${total}`} />
+	</>;
+}
 
 export function TopBar({
 	drag = true,

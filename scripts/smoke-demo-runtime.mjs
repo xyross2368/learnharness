@@ -181,6 +181,8 @@ async function browserProbe(puppeteer) {
 		// isolation recipe. Payload-only import tracing was checked separately.
 		const { tsImport } = await import("tsx/esm/api");
 		const { loadIsolatedPage, runDemoOnPage } = await tsImport("../src/agent/subagents/headless.ts", import.meta.url);
+		const { buildDemoSrcDoc } = await tsImport("../src/core/demo-frame.ts", import.meta.url);
+		const { svgImageSource } = await tsImport("../lib/svg-image-source.ts", import.meta.url);
 		const cleanup = await loadIsolatedPage(page, '<!doctype html><meta charset="utf-8"><button id="increment">Increment</button><output id="count">0</output><script>document.querySelector("#increment").onclick = () => { document.querySelector("#count").textContent = "1"; };</script>');
 		assert.equal(await page.$eval("#count", (element) => element.textContent), "0");
 		await page.click("#increment");
@@ -202,6 +204,40 @@ async function browserProbe(puppeteer) {
 		assert.equal(page.url(), "about:blank");
 		assert.equal(await page.$("#increment"), null, "page state was not cleared");
 		assert.deepEqual(failures, [], "page reset console/page/network errors");
+		const shell = await loadIsolatedPage(page, '<!doctype html><iframe sandbox="allow-scripts"></iframe>');
+		try {
+			await page.evaluate((srcDoc) => { document.querySelector("iframe").srcdoc = srcDoc; },
+				buildDemoSrcDoc('<!doctype html><input type="range" aria-label="Resistance" value="20"><script>window.addEventListener("lh-theme-change", () => { document.body.dataset.paint = getComputedStyle(document.documentElement).getPropertyValue("--card"); });</script>'));
+			const frame = await (await page.waitForSelector("iframe")).contentFrame();
+			await frame.waitForSelector("input");
+			await frame.$eval("input", input => { input.value = "62"; });
+			for (const [mode, color] of [["light", "#ffffff"], ["dark", "#16171a"]]) {
+				await page.evaluate(({ mode, color }) => document.querySelector("iframe").contentWindow.postMessage({
+					type: "demo-theme", mode, tokens: { card: color },
+				}, "*"), { mode, color });
+				await frame.waitForFunction((mode, color) => document.documentElement.dataset.lhTheme === mode &&
+					document.body.dataset.paint === color, {}, mode, color);
+				assert.equal(await frame.$eval("input", input => input.value), "62", "theme switch reset the control");
+			}
+			assert.equal(await frame.evaluate(() => location.origin), "null");
+		} finally { await shell(); }
+		const svgPage = await loadIsolatedPage(page, '<!doctype html><canvas width="24" height="24"></canvas>');
+		try {
+			const svg = '<svg xmlns="http://www.w3.org/2000/svg" data-lh-theme="adaptive" width="24" height="24" viewBox="0 0 24 24"><style>@media (prefers-color-scheme: dark) { .ray { stroke: #e7e9ef; } }</style><path class="ray" d="M2 12H22" stroke="#202124" stroke-width="4"/></svg>';
+			for (const [mode, expected] of [["light", [32, 33, 36, 255]], ["dark", [231, 233, 239, 255]]]) {
+				const source = svgImageSource(svg, mode);
+				const pixel = await page.evaluate(async (source) => {
+					const image = new Image();
+					image.src = "data:image/svg+xml," + encodeURIComponent(source);
+					await image.decode();
+					const context = document.querySelector("canvas").getContext("2d");
+					context.clearRect(0, 0, 24, 24);
+					context.drawImage(image, 0, 0);
+					return [...context.getImageData(12, 12, 1, 1).data];
+				}, source);
+				assert.deepEqual(pixel, expected, `SVG ray ink on the ${mode} surface`);
+			}
+		} finally { await svgPage(); }
 		const listeners = ["request", "console", "pageerror", "requestfailed"].map(event => page.listenerCount(event));
 		const cdn = http.createServer((_request, response) => { response.setHeader("content-type", "text/javascript"); response.end("window.ownedDependency = 42;"); });
 		await new Promise(resolve => cdn.listen(0, "127.0.0.1", resolve));
@@ -217,6 +253,13 @@ async function browserProbe(puppeteer) {
 			assert.ok(broken.consoleErrors.some(value => value.includes("owned console failure")));
 			assert.ok(broken.pageErrors.some(value => value.includes("owned page failure")));
 			assert.ok(broken.pageErrors.some(value => value.includes("owned probe failure")));
+			const overflow = await runDemoOnPage(page, '<!doctype html><main style="width:460px;height:48px">Plot</main>', { settleMs: 20 });
+			assert.equal(overflow.ok, false);
+			assert.equal(overflow.layoutProblems.length, 1);
+			assert.match(overflow.layoutProblems[0], /320px viewport: horizontal overflow/);
+			const empty = await runDemoOnPage(page, '<!doctype html><body></body>', { settleMs: 20 });
+			assert.equal(empty.ok, false);
+			assert.ok(empty.layoutProblems.every(problem => problem.includes("zero height")));
 			const failing = new Proxy(page, { get(target, key) {
 				if (key === "setContent") return async () => { throw new Error("owned load failure"); };
 				const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value;
@@ -226,7 +269,7 @@ async function browserProbe(puppeteer) {
 			assert.equal((await good()).ok, true, "clean reuse after load/page/probe failure");
 			assert.deepEqual(["request", "console", "pageerror", "requestfailed"].map(event => page.listenerCount(event)), listeners, "no production listeners survive retirement");
 		} finally { await new Promise(resolve => cdn.close(resolve)); }
-		console.log("[smoke-demo-runtime] actual production loader/demo: opaque origin, active file refusal, inline/CDN/probe/error behavior, guarded reset and failure/reuse passed (no Chrome fallback)");
+		console.log("[smoke-demo-runtime] production loader/demo: opaque origin, active file refusal, theme changes preserving controls, adaptive SVG ink, responsive layout, CDN/probe/error behavior, guarded reset and failure/reuse passed");
 	} catch (err) {
 		failed = true;
 		throw new Error(`browser-service probe failed at local CDP/browser interaction\n--- browser-service output ---\n${output}\n${errors}`, { cause: err });

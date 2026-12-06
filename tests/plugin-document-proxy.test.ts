@@ -7,6 +7,9 @@ import { NextRequest } from "next/server";
 // Installed Next retains this name for its Proxy matcher test helper.
 import { unstable_doesMiddlewareMatch as unstable_doesProxyMatch } from "next/experimental/testing/server";
 import { config, proxy } from "../proxy.ts";
+import { parseChatInput } from "../src/core/input-events.ts";
+import { MAX_COMPOSER_IMAGE_BYTES } from "../src/core/plugin-submissions.ts";
+import { MAX_CHAT_SUBMISSION_BYTES, readChatSubmissionBody } from "../src/server/chat-submission-body.ts";
 import { createPluginDocumentConverter, MAX_DOCUMENT_BODY_BYTES } from "../src/server/plugin-documents.ts";
 import { createPluginDocumentRoute, createPluginTransport } from "../src/server/plugin-transport.ts";
 
@@ -37,11 +40,31 @@ it("Proxy retains API roots, siblings, endpoint lookalikes and all other API rou
 		"/api/plugins/document-one/documents", "/api/plugins/document-one/documents/other",
 		`${documentPath}/extra`, `${documentPath}ish`, `${documentPath}.json`, `${documentPath}.rsc`,
 		"/api/plugins/document-one/other/documents/markdown", "/api/plugins/documents/markdown",
-		"/api/graph/import", "/api/events", "/api/chat", "/api/settings/models", "/api/chats/scratch/markdown",
+		"/api/graph/import", "/api/events", "/api/chat/extra", "/api/chats", "/api/settings/models", "/api/chats/scratch/markdown",
+		"/api/chats/scratch/steer/extra", "/api/chats/scratch/steerish",
 	]) assert.equal(proxyMatches(path), true, path);
 	for (const path of ["/", "/chat/new", "/apix", "/api-other/plugins/document-one/documents/markdown"]) {
 		assert.equal(proxyMatches(path), false, path);
 	}
+});
+
+it("chat and steer endpoints can read a complete 25 MiB image payload past the Proxy clone limit", async () => {
+	for (const path of ["/api/chat", "/api/chat/", "/api/chat?attempt=1", "/api/chats/scratch/steer", "/api/chats/%73cratch/steer/?attempt=1"]) {
+		assert.equal(proxyMatches(path), false, path);
+	}
+	const data = Buffer.alloc(MAX_COMPOSER_IMAGE_BYTES).toString("base64");
+	const input = { type: "text", text: "", images: [{ type: "image", mimeType: "image/png", data }] };
+	const json = JSON.stringify({ input });
+	assert.ok(Buffer.byteLength(json) > MAX_DOCUMENT_BODY_BYTES);
+	const request = new Request(`${origin}/api/chat`, { method: "POST", body: json });
+	const result = await readChatSubmissionBody(request);
+	assert.ok("body" in result);
+	assert.deepEqual(parseChatInput((result.body as { input: unknown }).input), input);
+
+	const oversized = new Request(`${origin}/api/chat`, { method: "POST", headers: { "content-length": String(MAX_CHAT_SUBMISSION_BYTES + 1) } });
+	const refused = await readChatSubmissionBody(oversized);
+	assert.ok("refusal" in refused);
+	assert.equal(refused.refusal.status, 413);
 });
 
 /** Use installed Next's real clone/finalize implementation, not a mock of its

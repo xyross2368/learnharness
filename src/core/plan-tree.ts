@@ -1,4 +1,17 @@
 import type { PlanEdge, PlanNode, PlanTree } from "./contracts.ts";
+import { derivePlanStatusesLh } from "./contracts/plan.ts";
+import type { LhMessage } from "./native-messages.ts";
+
+export interface PlanProgress {
+	completed: number;
+	total: number;
+	currentLabel: string | null;
+}
+
+export function sessionPlanProgress(tree: PlanTree, messages: readonly LhMessage[]): PlanProgress {
+	const { current, visited } = derivePlanStatusesLh(tree, messages);
+	return { completed: visited.size, total: tree.nodes.length, currentLabel: tree.nodes.find(node => node.id === current)?.title ?? null };
+}
 
 /**
  * Pure, validated plan-tree operations (vision §2 "the formal plan tree").

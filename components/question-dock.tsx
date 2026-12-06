@@ -42,6 +42,7 @@ import {
 	type Phase3,
 } from "@/src/core";
 import type { PrepareBuiltinSubmission } from "./plugin-submission-adapters";
+import { DockImageStrip, useDockImageClipboard } from "./dock-image-clipboard";
 import { CONFIDENCE_COLORS, confidenceRailStyle } from "@/components/confidence-rail";
 import {
 	ANSWER_COLUMN_FRAME,
@@ -189,6 +190,7 @@ export interface QuestionDockProps {
 	onExpand: () => void;
 	onSubmit: (output: QuestionAnswerData) => void;
 	onPrepareSubmission?: PrepareBuiltinSubmission;
+	clipboard?: ReturnType<typeof useDockImageClipboard>;
 	hasPendingInput?: (question: QuestionData) => boolean;
 	preparing?: boolean;
 	/** Restore only this call's unconfirmed submission after recovery. */
@@ -232,6 +234,7 @@ export function QuestionDock({
 	onExpand,
 	onSubmit,
 	onPrepareSubmission,
+	clipboard,
 	hasPendingInput,
 	preparing,
 	initialDraft,
@@ -292,6 +295,7 @@ export function QuestionDock({
 					active={expanded}
 					onSubmit={onSubmit}
 					onPrepareSubmission={onPrepareSubmission}
+					clipboard={clipboard}
 					hasPendingInput={hasPendingInput}
 					preparing={preparing}
 					initialDraft={initialDraft}
@@ -387,6 +391,7 @@ function QuestionDockForm({
 	active,
 	onSubmit,
 	onPrepareSubmission,
+	clipboard: parentClipboard,
 	hasPendingInput,
 	preparing,
 	initialDraft,
@@ -400,6 +405,8 @@ function QuestionDockForm({
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
+	const localClipboard = useDockImageClipboard(Boolean(active && onPrepareSubmission && !parentClipboard));
+	const clipboard = parentClipboard ?? localClipboard;
 	const rootRef = useRef<HTMLDivElement>(null);
 	const questionPartRef = useRef<HTMLDivElement>(null);
 	const optionsRef = useRef<HTMLDivElement>(null);
@@ -513,7 +520,7 @@ function QuestionDockForm({
 
 	const nativeCanSubmit =
 		qd.mode === "text"
-			? text.trim().length > 0
+			? text.trim().length > 0 || clipboard.images.length > 0
 			: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
 
 	const canSubmit = nativeCanSubmit || hasPendingInput?.(qd) === true;
@@ -538,7 +545,7 @@ function QuestionDockForm({
 	const submit = () => {
 		if (!canSubmit || compactionRunning || preparing) return;
 		if (onPrepareSubmission) {
-			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller), capture: captureRequest });
+			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller), capture: captureRequest, captureImages: clipboard.captureSubmission });
 			return;
 		}
 		/* FINISH DICTATION FIRST (owner, 2026-10-01): Enter may arrive while
@@ -1069,7 +1076,7 @@ function QuestionDockForm({
 	);
 
 	return (
-		<div ref={rootRef} data-testid="question-dock" data-question-layout={columns ? "columns" : "stacked"} className="relative">
+		<div ref={rootRef} data-testid="question-dock" data-question-layout={columns ? "columns" : "stacked"} className="relative" {...clipboard.scope}>
 			{/* ONE subtree for both arrangements (identity is what keeps focus,
 			    the Other caret, scroll positions and an active drag across a
 			    layout switch): only classes and attributes change.
@@ -1127,6 +1134,7 @@ function QuestionDockForm({
 					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 						{qd.mode === "text" ? "Your answer" : "YOUR THINKING"}
 					</div>
+					<DockImageStrip clipboard={clipboard} />
 					{qd.mode === "text" ? (
 						<PathInput
 							value={text}

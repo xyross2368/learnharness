@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documentToMarkdown, type PdfPage } from "./pdf-markdown.ts";
+import { documentToMarkdown, type PdfPage, type PdfPageOcr } from "./pdf-markdown.ts";
 
 /**
  * PDF plumbing for the pdf-reader sub-agent — sources v0 (2026-09): Node
@@ -208,7 +208,7 @@ function isAbortError(error: unknown): boolean {
 /** Server-internal loading-task seam for lifecycle tests, not a plugin capability.
  * Both injected and default loaders use the same conversion and cleanup path. */
 export function createPdfConverter(loadTask: PdfTaskLoader = loadBytes) {
-	return async (data: Uint8Array, maxPages: number, options?: { signal?: AbortSignal }): Promise<PdfConversion> => {
+	return async (data: Uint8Array, maxPages: number, options?: { signal?: AbortSignal; ocrPage?: PdfPageOcr }): Promise<PdfConversion> => {
 		const signal = options?.signal;
 		let opened: Awaited<ReturnType<typeof openPdfBytes>> | undefined;
 		let result: PdfConversion | undefined;
@@ -218,7 +218,7 @@ export function createPdfConverter(loadTask: PdfTaskLoader = loadBytes) {
 			signal?.throwIfAborted();
 			result = opened.doc.numPages > maxPages
 				? { kind: "too-long", pageCount: opened.doc.numPages }
-				: { kind: "converted", pages: await documentToMarkdown(opened.doc, undefined, signal) };
+				: { kind: "converted", pages: await documentToMarkdown(opened.doc, undefined, signal, options?.ocrPage ? { ocrPage: options.ocrPage } : undefined) };
 		} catch (error) {
 			failure = error;
 		} finally {
@@ -242,7 +242,7 @@ const defaultPdfConverter = createPdfConverter();
  * cap is checked before any page is read. Cancellation is cooperative: pdfjs's
  * Node fake worker cannot interrupt synchronous parsing/formatting. The promise
  * waits for opening/conversion and best-effort destruction, not a hard deadline. */
-export async function convertPdf(data: Uint8Array, maxPages: number, options?: { signal?: AbortSignal }): Promise<PdfConversion> {
+export async function convertPdf(data: Uint8Array, maxPages: number, options?: { signal?: AbortSignal; ocrPage?: PdfPageOcr }): Promise<PdfConversion> {
 	return defaultPdfConverter(data, maxPages, options);
 }
 

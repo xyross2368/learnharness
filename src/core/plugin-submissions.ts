@@ -70,10 +70,17 @@ export interface PluginSubmissionInterceptor {
 	intercept(input: PluginSubmission, context: PluginSubmissionContext): PluginSubmission | null | void | Promise<PluginSubmission | null | void>;
 }
 
+export const MAX_COMPOSER_IMAGES = 10;
+export const MAX_COMPOSER_IMAGE_BYTES = 25 * 1024 * 1024;
+
 const identifier = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const invalidBase64Character = /[^A-Za-z0-9+/]/;
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function isSubmissionImageMimeType(mimeType: string): boolean {
+	return imageMimeTypes.has(mimeType);
+}
 function object(value: unknown): Record<string, unknown> {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Submission must contain objects");
 	return value as Record<string, unknown>;
@@ -98,11 +105,17 @@ function content(value: unknown): PluginSubmissionContent {
 export function preparePluginSubmissionImage(value: unknown): Readonly<ImageContent> {
 	const item = object(clonePluginQuestionJson(value));
 	keys(item, ["type", "data", "mimeType"]);
-	if (item.type !== "image" || typeof item.mimeType !== "string" || !imageMimeTypes.has(item.mimeType) || typeof item.data !== "string" || !item.data.length || !base64.test(item.data)) throw new Error("Submission images require PNG, JPEG, WebP or GIF native base64 image blocks");
+	const { type, data, mimeType } = item;
+	const invalidImage = "Submission images require PNG, JPEG, WebP or GIF native base64 image blocks";
+	if (type !== "image" || typeof mimeType !== "string" || !isSubmissionImageMimeType(mimeType) || typeof data !== "string" || !data.length || data.length % 4 !== 0) throw new Error(invalidImage);
+	const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+	const unpaddedLength = data.length - padding;
+	// A single character scan handles large files without a stack-growing repeated group.
+	if (invalidBase64Character.test(data.slice(0, unpaddedLength))) throw new Error(invalidImage);
 	// Padding bits must be zero; accepting a permissive decoder's truncated input
 	// would hide malformed plugin output rather than validate native base64.
-	if ((item.data.endsWith("==") && (alphabet.indexOf(item.data.at(-3)!) & 15) !== 0) || (item.data.endsWith("=") && !item.data.endsWith("==") && (alphabet.indexOf(item.data.at(-2)!) & 3) !== 0)) throw new Error("Submission image data must be canonical base64");
-	return Object.freeze({ type: "image", data: item.data, mimeType: item.mimeType });
+	if (padding && (alphabet.indexOf(data.charAt(unpaddedLength - 1)) & (padding === 2 ? 15 : 3)) !== 0) throw new Error("Submission image data must be canonical base64");
+	return Object.freeze({ type, data, mimeType });
 }
 function imageList(value: unknown): readonly Readonly<ImageContent>[] {
 	if (!Array.isArray(value)) throw new Error("Submission images must be an array");

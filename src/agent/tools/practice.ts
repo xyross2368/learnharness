@@ -1,6 +1,6 @@
 /**
  * THE PRACTICE TOOLS (practice sessions, owner design 2026-10-04): the
- * practice agent's ENTIRE toolset — `problem` (pose: terminates the turn;
+ * practice agent's session controls — `problem` (pose: terminates the turn;
  * the commitment rides the call's arguments, hidden from the learner UI)
  * and `conclude` (end the problem: normal result, the turn continues so
  * the same reply can reveal + pose the next). The gating law (owner
@@ -18,6 +18,7 @@ import { Type, type Static } from "typebox";
 import { practiceProblemInputSchema } from "../../core/practice-problems.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveTargetId } from "../../core/chains.ts";
+import { filterEnabledTools, type EnabledTools } from "../../core/pending.ts";
 import { readTool } from "./read.ts";
 import { lsTool } from "./ls.ts";
 import { findTool } from "./find.ts";
@@ -41,7 +42,7 @@ export interface PracticeToolContext {
 	graphNodes?: () => ReadonlyArray<Pick<import("../../core/contracts/graph.ts").GraphNode, "id" | "name">>;
 	/** THE RARELY-NEEDED SET (owner round 10, 2026-10-05): the map readers
 	 *  behind the SAME settings gate as the prober's (graphToolsEnabled at
-	 *  the composition root); the research + pdf jobs (both keyless).
+	 *  the composition root); the research, pdf, demo, and visual jobs.
 	 *  Each absent context (tests) = absent from the registry. */
 	graph?: GraphToolContext;
 	jobs?: JobToolContext;
@@ -163,6 +164,11 @@ export const concludeInputObject = Type.Object({
 		{ description: "REQUIRED — the miss classification: cue, discrimination, execution, careless, or structural — or null = no miss (bare, no quotes)." },
 	),
 	retest: Type.Boolean({ description: "REQUIRED — true marks the problem for a fresh-surface retest before the session ends." }),
+	attemptGrades: Type.Optional(Type.Array(Type.Object({
+		index: Type.Integer({ minimum: 1, description: "One-based position among the learner's submissions on this problem." }),
+		status: Type.Union([Type.Literal("missed"), Type.Literal("partial")]),
+		feedback: Type.String({ description: "Briefly identify the first missed step or the credit earned." }),
+	}), { maxItems: 64, description: "Record every submission that claimed an answer and was wrong or partially correct. Do not grade uncommitted working." })),
 });
 
 export type ConcludeInput = Static<typeof concludeInputObject>;
@@ -191,16 +197,15 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 }
 
 /** The practice toolset (the practice agent's whole registry). */
-export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = createPracticeGate(ctx)): Record<string, AgentTool<any>> {
+export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = createPracticeGate(ctx), enabled?: EnabledTools): Record<string, AgentTool<any>> {
 	// ONE gate per turn, shared by native/plugin poses and conclude.
 	// THE RARELY-NEEDED SET (owner round 10): read/ls/find/grep over the
 	// learner's files (always — the same read-only set the teacher and
 	// prober carry), the research + pdf jobs (available without search
-	// keys; demo/visual stay teach-only), and
-	// the prober's map readers when the settings gate opened. None are
-	// toggle-filtered: problem/conclude are the session; these are
-	// exceptions the doctrine says to reach for rarely.
+	// keys), and the prober's map readers when their settings gate is open.
+	// Demo and visual use the learner's existing artifact-tool switches.
 	const jobs = ctx.jobs ? jobTools(ctx.jobs) : null;
+	const artifacts = jobs ? filterEnabledTools({ demo: jobs.demo!, visual: jobs.visual! }, enabled) : {};
 	// healToolRecord (owner, 2026-10-09 — the whitehead generalization):
 	// the standard argument heal over the WHOLE registry. problem/conclude
 	// keep their own (target-normalizing) prepareArguments as the composed
@@ -214,6 +219,7 @@ export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = cre
 		grep: grepTool,
 		...(jobs?.research ? { research: jobs.research } : {}),
 		...(jobs ? { pdf: jobs.pdf! } : {}),
+		...artifacts,
 		...(ctx.graph ? proberGraphTools(ctx.graph) : {}),
 	});
 }

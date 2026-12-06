@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 10px; font: 14px system-ui; box-sizing: border-box; }
+  canvas { display: block; width: 100%; height: 150px; touch-action: none; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<canvas aria-label="Three-dimensional wireframe" tabindex="0"></canvas>
+<div class="controls">
+  <button id="play" type="button">Play</button>
+  <button id="step" type="button">Step</button>
+  <button id="reset" type="button">Reset</button>
+  <label>Speed <input id="speed" type="range" min="0.25" max="2" step="0.25" value="1"></label>
+  <label>Preset <select id="preset"><option>Isometric</option><option>Side view</option><option>Top view</option></select></label>
+  <output id="state"></output>
+</div>
+<script>
+  const canvas = document.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const play = document.querySelector('#play');
+  const preset = document.querySelector('#preset');
+  const speed = document.querySelector('#speed');
+  const output = document.querySelector('#state');
+  const poses = [[0.7,0.45], [1.57,0], [0,1.45]];
+  const points = [-1,1].flatMap(x => [-1,1].flatMap(y => [-1,1].map(z => [x,y,z])));
+  let yaw = poses[0][0], pitch = poses[0][1], distance = 4, elapsed = 0;
+  let running = false, frame = 0, previous = 0, orbit = null, visible = true;
+
+  function draw() {
+    const { width, height } = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--foreground').trim();
+    ctx.lineWidth = 2;
+    const projected = points.map(([x,y,z]) => {
+      const rotated = yaw + elapsed;
+      const a = x * Math.cos(rotated) - z * Math.sin(rotated);
+      const b = x * Math.sin(rotated) + z * Math.cos(rotated);
+      const c = y * Math.cos(pitch) - b * Math.sin(pitch);
+      const depth = distance + y * Math.sin(pitch) + b * Math.cos(pitch);
+      const scale = 110 / Math.max(depth, 0.15);
+      return [width / 2 + a * scale, height / 2 - c * scale];
+    });
+    ctx.beginPath();
+    points.forEach((p, i) => points.slice(i + 1).forEach((q, index) => {
+      if (p.filter((value, axis) => q[axis] !== value).length !== 1) return;
+      ctx.moveTo(...projected[i]);
+      ctx.lineTo(...projected[i + index + 1]);
+    }));
+    ctx.stroke();
+    output.textContent = `${elapsed.toFixed(2)} s · yaw ${yaw.toFixed(2)} · zoom ${distance.toFixed(1)}`;
+  }
+
+  function tick(timestamp) {
+    if (previous) elapsed += Math.min((timestamp - previous) / 1000, 0.05) * Number(speed.value);
+    previous = timestamp;
+    draw();
+    frame = requestAnimationFrame(tick);
+  }
+
+  function schedule() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    previous = 0;
+    if (running && visible && !document.hidden) frame = requestAnimationFrame(tick);
+  }
+
+  play.addEventListener('click', () => {
+    running = !running;
+    play.textContent = running ? 'Pause' : 'Play';
+    schedule();
+  });
+  document.querySelector('#step').addEventListener('click', () => {
+    if (running) return;
+    elapsed += Number(speed.value) / 30;
+    draw();
+  });
+  preset.addEventListener('change', () => { [yaw, pitch] = poses[preset.selectedIndex]; draw(); });
+  document.querySelector('#reset').addEventListener('click', () => {
+    preset.selectedIndex = 0;
+    [yaw, pitch] = poses[0];
+    distance = 4;
+    elapsed = 0;
+    draw();
+  });
+  canvas.addEventListener('pointerdown', event => {
+    orbit = [event.clientX, event.clientY];
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!orbit) return;
+    yaw += (event.clientX - orbit[0]) / 100;
+    pitch = Math.max(-1.45, Math.min(1.45, pitch + (event.clientY - orbit[1]) / 100));
+    orbit = [event.clientX, event.clientY];
+    draw();
+  });
+  canvas.addEventListener('lostpointercapture', () => { orbit = null; });
+  canvas.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    yaw += event.key === 'ArrowLeft' ? -0.1 : 0.1;
+    draw();
+  });
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    distance = Math.max(3, Math.min(8, distance + event.deltaY / 100));
+    draw();
+  }, { passive: false });
+  window.addEventListener('resize', draw);
+  window.addEventListener('lh-theme-change', draw);
+  window.addEventListener('lh-visibility-change', event => { visible = event.detail.visible; schedule(); });
+  document.addEventListener('visibilitychange', schedule);
+  draw();
+</script>
+</body>
+</html>

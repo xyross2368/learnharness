@@ -156,8 +156,12 @@ export interface ChatRecord {
     createdAt: string;
     updatedAt: string;
     messages: LhMessage[];
+    chatgptId?: string;
     imageSnapshots?: Record<string, ImageSnapshot>;
     kind?: ChatKind;
+    teachingMode?: "conversational";
+    pinnedFormulas?: string[];
+    practiceExam?: import("../practice-exam.ts").PracticeExam;
     tree?: PlanTree;
     turns?: TurnUsage[];
     extractions?: ExtractionRunUsage[];
@@ -167,7 +171,7 @@ export interface ChatRecord {
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [PracticeExam](practice-exam.md#practiceexam), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -176,8 +180,12 @@ export interface ChatRecord {
 - [createdAt](#chatrecord-createdat)
 - [updatedAt](#chatrecord-updatedat)
 - [messages](#chatrecord-messages)
+- [chatgptId](#chatrecord-chatgptid)
 - [imageSnapshots](#chatrecord-imagesnapshots)
 - [kind](#chatrecord-kind)
+- [teachingMode](#chatrecord-teachingmode)
+- [pinnedFormulas](#chatrecord-pinnedformulas)
+- [practiceExam](#chatrecord-practiceexam)
 - [tree](#chatrecord-tree)
 - [turns](#chatrecord-turns)
 - [extractions](#chatrecord-extractions)
@@ -215,6 +223,14 @@ updatedAt: string;
 messages: LhMessage[];
 ```
 
+### ChatRecord chatgptId
+
+Original ChatGPT conversation identity for imports and duplicate checks.
+
+```ts
+chatgptId?: string;
+```
+
 ### ChatRecord imageSnapshots
 
 Session-local processed pictures; artifact records carry references only.
@@ -229,6 +245,26 @@ The session's kind; an absent field reads as teach.
 
 ```ts
 kind?: ChatKind;
+```
+
+### ChatRecord teachingMode
+
+Missing keeps the guided teaching flow used by existing chats.
+
+```ts
+teachingMode?: "conversational";
+```
+
+### ChatRecord pinnedFormulas
+
+```ts
+pinnedFormulas?: string[];
+```
+
+### ChatRecord practiceExam
+
+```ts
+practiceExam?: import("../practice-exam.ts").PracticeExam;
 ```
 
 ### ChatRecord tree

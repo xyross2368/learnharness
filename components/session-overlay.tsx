@@ -1,14 +1,14 @@
 "use client";
 
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
-import { MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
+import { DownloadIcon, MaximizeIcon, MinusIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
 import { renderMermaid, resolvedChartFont } from "@/components/mermaid-render";
 import { MermaidError } from "@/components/mermaid-error";
 import { Hint } from "@/components/ui/hint";
-import { SvgImage } from "@/components/artifacts/svg-image";
-import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
+import { isThemeAwareSvg, SvgImage } from "@/components/artifacts/svg-image";
+import { InteractionLayerOwner, useInteractionLayer, useOptionalInteractionLayers } from "./interaction-layers";
 
 /**
  * SESSION-SCOPED OVERLAYS (owner wave, 2026-09-19): the "fullscreen"
@@ -37,6 +37,14 @@ export interface SessionImage {
 	src: string;
 	width: number;
 	height: number;
+	downloadName?: string;
+}
+
+/** The name follows the bytes offered by the lightbox, including a nameless
+ * clipboard file or a submission re-encoded by the server. */
+export function imagePreviewFilename(mimeType: string, name: string): string {
+	const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1];
+	return extension ? `${name.replace(/\.[^.]+$/, "") || "image"}.${extension}` : name;
 }
 
 export const SessionMermaidContext = createContext<{
@@ -142,6 +150,7 @@ export function MermaidOverlay({
 	const svg = image ? null : rawSvg !== undefined ? rawSvg : (diagram?.svg ?? null);
 	const error = image || rawSvg !== undefined ? null : (diagram?.error ?? null);
 
+	const controller = useOptionalInteractionLayers();
 	const layer = useInteractionLayer({
 		kind: "view", enabled: true, rootRef,
 		onClose: () => { onClose(); return "closed"; },
@@ -183,6 +192,7 @@ export function MermaidOverlay({
 		const el = viewportRef.current;
 		if (!el) return;
 		const onWheel = (e: WheelEvent) => {
+			if (controller && !controller.isLayerEligible(layer.id)) return;
 			e.preventDefault();
 			const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
 			const factor = Math.exp(-dy * 0.0015);
@@ -194,7 +204,7 @@ export function MermaidOverlay({
 		};
 		el.addEventListener("wheel", onWheel, { passive: false });
 		return () => el.removeEventListener("wheel", onWheel);
-	}, [fitZoom, box, size]);
+	}, [fitZoom, box, size, controller, layer.id]);
 
 	const dragRef = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
 	const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -232,6 +242,14 @@ export function MermaidOverlay({
 		if (!size.w || !size.h) return;
 		setView(fitGraphView(box, size, fitZoom));
 	};
+	const zoomButtonClass = "pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground";
+	const resetZoom = (
+		<Hint label={fitLabel} side="bottom">
+			<button type="button" aria-label={fitLabel} onClick={fitView} className={zoomButtonClass}>
+				{image ? <RotateCcwIcon className="size-3.5" /> : <MaximizeIcon className="size-3.5" />}
+			</button>
+		</Hint>
+	);
 
 	return (
 		<InteractionLayerOwner.Provider value={layer.id}>
@@ -250,14 +268,19 @@ export function MermaidOverlay({
 		>
 			<div className="mb-2 flex items-center gap-2">
 				<span className="text-sm font-medium">{mediaName}</span>
-				<span className="text-xs text-muted-foreground">from this lesson</span>
+				{!image && <span className="text-xs text-muted-foreground">from this lesson</span>}
+				{image && <a href={image.src} download={image.downloadName ?? ""} aria-label="Download image"
+					className="ml-auto flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+					<DownloadIcon className="size-4" aria-hidden="true" />
+					Download
+				</a>}
 				<Hint label="Close" binding="escape" side="left">
 <button
 					type="button"
 					onClick={onClose}
 					aria-label="Close"
 					data-testid="mermaid-overlay-close"
-					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className={cn("rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground", !image && "ml-auto")}
 				>
 					<XIcon className="size-4" />
 				</button>
@@ -303,11 +326,11 @@ export function MermaidOverlay({
 							{image ? (
 								// Reuse the figure viewport without re-encoding or inverting raster bytes.
 								// eslint-disable-next-line @next/next/no-img-element
-								<img src={image.src} alt="Submitted image" draggable={false} className="block h-auto w-full" />
+								<img src={image.src} alt="Image preview" draggable={false} className="block h-auto w-full" />
 							) : rawSvg !== undefined ? (
 								<div
 									data-lh-overlay-chart
-									className="bg-white"
+									className={isThemeAwareSvg(rawSvg) ? "bg-card" : "bg-white"}
 									style={inverted ? { filter: "invert(1) hue-rotate(180deg)" } : undefined}
 								>
 									<SvgImage svg={svg ?? ""} className="block h-auto w-full" />
@@ -322,37 +345,33 @@ export function MermaidOverlay({
 						</div>
 						<div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-2">
 							<span className="text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
-							<div className="flex gap-1">
+							<div className="flex items-center gap-1">
 								<Hint label="Zoom out" side="bottom">
 <button
 									type="button"
 									aria-label="Zoom out"
 									onClick={() => stepZoom(1 / 1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className={zoomButtonClass}
 								>
 									<MinusIcon className="size-3.5" />
 								</button>
 </Hint>
-								<Hint label={fitLabel} side="bottom">
-<button
-									type="button"
-									aria-label={fitLabel}
-									onClick={fitView}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
-								>
-									<MaximizeIcon className="size-3.5" />
-								</button>
-</Hint>
+								{image ? (
+									<output aria-label="Zoom level" className="flex h-7 min-w-12 items-center justify-center rounded-md border border-border/70 bg-card/80 px-1.5 text-xs text-muted-foreground tabular-nums backdrop-blur">
+										{Math.round(view.zoom * 100)}%
+									</output>
+								) : resetZoom}
 								<Hint label="Zoom in" side="bottom">
 <button
 									type="button"
 									aria-label="Zoom in"
 									onClick={() => stepZoom(1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className={zoomButtonClass}
 								>
 									<PlusIcon className="size-3.5" />
 								</button>
 </Hint>
+								{image && resetZoom}
 							</div>
 						</div>
 					</>

@@ -853,3 +853,27 @@ body {
 	outline: 1px solid var(--border);
 	border-radius: 0.25rem;
 }
+
+[data-artifact-pane] {
+	width: var(--artifact-pane-width);
+}
+
+@container artifact-workspace (width < 720px) {
+	[data-artifact-split="open"] {
+		flex-direction: column;
+	}
+	[data-artifact-pane]:not(:fullscreen) {
+		width: 100%;
+		height: 38%;
+		border-top-width: 1px;
+		border-left-width: 0;
+	}
+	[data-artifact-pane] > [role="separator"] {
+		display: none;
+	}
+}
+
+[data-artifact-pane]:fullscreen {
+	width: 100%;
+	height: 100%;
+}

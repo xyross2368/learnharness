@@ -208,15 +208,29 @@ describe("the practice agent", () => {
 		const jobs = { chatId: "c1", jobStore: null as never, spawn: (() => {}) as never, searchAvailable: () => false };
 		const graph = { chatStore: null as never, graphStore: null as never };
 		const tools = practiceTools({ ...ctxOf([]), jobs, graph });
-		// Both jobs remain available keylessly; the prober's two map
-		// readers stay behind their existing settings gate. Practice does
-		// not apply the teacher/prober user tool-toggle filter.
+		// Research and PDF continue to work without a search key. The
+		// prober's map readers are present when their context is supplied.
 		assert.deepEqual(
 			Object.keys(tools).sort(),
-			["conclude", "find", "grep", "list_propositions", "list_sessions", "ls", "pdf", "problem", "read", "research"],
+			["conclude", "demo", "find", "grep", "list_propositions", "list_sessions", "ls", "pdf", "problem", "read", "research", "visual"],
 		);
 		const withSearch = practiceTools({ ...ctxOf([]), jobs: { ...jobs, searchAvailable: () => true }, graph });
 		assert.ok(withSearch.research, "a live engine also keeps research");
+	});
+
+	it("passes resolved demo and visual switches into the live Practice agent independently", () => {
+		const jobs = { chatId: "c1", jobStore: null as never, spawn: () => {}, searchAvailable: () => false };
+		const engine = {
+			model: { api: "faux", provider: "faux", id: "faux-model", contextWindow: 8192 } as never,
+			streamFn: (async () => { throw new Error("not streamed in this test"); }) as never,
+		};
+		for (const toggles of [{}, { demo: false }, { visual: false }, { demo: false, visual: false }]) {
+			const agent = createPracticeAgent({ ...ctxOf([]), jobs }, { engine, toolToggles: toggles });
+			const names = new Set(agent.state.tools.map(tool => tool.name));
+			assert.equal(names.has("visual"), toggles.visual !== false);
+			assert.equal(names.has("demo"), toggles.demo !== false);
+			for (const name of ["problem", "conclude", "research", "pdf"]) assert.ok(names.has(name), name);
+		}
 	});
 
 	it("constructs with exactly the two practice tools", () => {

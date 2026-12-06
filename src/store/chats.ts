@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TeachingMode, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -34,7 +34,7 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice"): ChatRecord {
+function createChat(title: string, kind?: "practice", teachingMode?: TeachingMode): ChatRecord {
 	const now = new Date().toISOString();
 	const record: ChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
@@ -45,6 +45,7 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
 		// Practice sessions carry the marker; teach stays ABSENT (absence
 		// reads as teach — pre-practice records never migrate).
 		...(kind === "practice" ? { kind: "practice" as const } : {}),
+		...(kind !== "practice" && teachingMode === "conversational" ? { teachingMode } : {}),
 	};
 	fs.mkdirSync(PATHS.chats, { recursive: true });
 	writeChat(record);
@@ -58,6 +59,30 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
  *  A future-version guard lives on the read side (getChat). */
 function writeChat(record: ChatRecord): void {
 	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
+}
+
+/** Imported records have stable identities and must never replace an existing chat. */
+function createImportedChat(record: ChatRecord): boolean {
+	fs.mkdirSync(PATHS.chats, { recursive: true });
+	return writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { createOnly: true });
+}
+
+function saveTeachingMode(record: ChatRecord, mode: TeachingMode): void {
+	const next = { ...record };
+	if (mode === "conversational") next.teachingMode = mode;
+	else delete next.teachingMode;
+	writeChat(next);
+}
+
+function saveFormulaPins(record: ChatRecord, pins: string[]): void {
+	const next = { ...record };
+	if (pins.length) next.pinnedFormulas = pins;
+	else delete next.pinnedFormulas;
+	writeChat(next);
+}
+
+function savePracticeExam(record: ChatRecord, exam: NonNullable<ChatRecord["practiceExam"]>): void {
+	writeChat({ ...record, practiceExam: exam });
 }
 
 function getChat(id: string): ChatRecord | null {
@@ -243,8 +268,17 @@ function updateSideChats(id: string, update: (threads: SideChatThread[]) => Side
 	return next;
 }
 
-export const chatStore: ChatStore = {
+export const chatStore: ChatStore & {
+	createImportedChat: typeof createImportedChat;
+	saveTeachingMode: typeof saveTeachingMode;
+	saveFormulaPins: typeof saveFormulaPins;
+	savePracticeExam: typeof savePracticeExam;
+} = {
 	createChat,
+	createImportedChat,
+	saveTeachingMode,
+	saveFormulaPins,
+	savePracticeExam,
 	getChat,
 	listChats,
 	saveMessages,

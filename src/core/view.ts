@@ -39,6 +39,7 @@ import { readPluginQuestionMessageAnnotation, readPluginQuestionCancellation, ty
 import { pluginProblemForCall, type PluginProblemSnapshot } from "./plugin-problems.ts";
 import { activeCompactionOf, type CompactionDetails } from "./compaction.ts";
 import { QUESTION_TOOLS } from "./pending.ts";
+import { isPastedTextBlock } from "./pasted-text.ts";
 import type { SubagentArtifactData, SubagentResultMeta } from "./contracts/jobs.ts";
 import type { PlanBlockData } from "./contracts/chat.ts";
 
@@ -204,6 +205,7 @@ export function projectView(messages: readonly LhMessage[], live?: LiveTurnState
 		if (role === "user") {
 			const content = m.content as string | Array<{ type: string; text?: string }>;
 			const parts = typeof content === "string" ? [textPart(content)] : content.flatMap((block): LhViewPart[] => {
+				if (isPastedTextBlock(block)) return [{ type: "pasted-text", text: block.text }];
 				if (block.type === "text") return [textPart(block.text as string)];
 				if (block.type === "image") return [{ ...block as ImageContent }];
 				return [];

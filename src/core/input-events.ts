@@ -32,6 +32,7 @@ import type { QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
+import { validatePastedTextAttachments } from "./pasted-text.ts";
 import {
 	activeProblemOf,
 	activeProblemOccurrenceOf,
@@ -60,7 +61,7 @@ export type DismissPluginQuestionInput = { type: "dismiss-plugin-question"; ques
 export type ChatInput =
 	| PluginQuestionAnswerInput
 	| PluginProblemSubmissionInput
-	| { type: "text"; text: string; images?: ImageContent[] }
+	| { type: "text"; text: string; images?: ImageContent[]; pastedText?: string[] }
 	| { type: "answer"; toolCallId: string; answer: QuestionAnswerData; occurrence?: PluginSubmissionOccurrence }
 	| { type: "continue" }
 	/** The failed-turn retry (issue #110): the banner's Retry button. */
@@ -137,7 +138,16 @@ export function parseDismissInput(input: unknown): DismissInput {
  *  (a send with no live turn is a plain text send, which already exists).
  *  The id is client-minted (steer_<localid>): the queued indicator keys on
  *  it, and the drain's message events upsert the real card by the same id. */
-export type UserSteerInput = { type: "steer"; id: string; text: string; images?: ImageContent[] };
+export type UserSteerInput = { type: "steer"; id: string; text: string; images?: ImageContent[]; pastedText?: string[] };
+
+function parsePastedText(value: unknown): string[] | undefined {
+	try {
+		const texts = validatePastedTextAttachments(value);
+		return texts.length ? texts : undefined;
+	} catch (error) {
+		throw new ChatInputError((error as Error).message);
+	}
+}
 
 /** Parse and validate a steer event off a request body. */
 export function parseUserSteerInput(input: unknown): UserSteerInput {
@@ -148,10 +158,11 @@ export function parseUserSteerInput(input: unknown): UserSteerInput {
 		throw new ChatInputError("steer input requires a client-minted id");
 	}
 	const images = parseImages(i.images);
-	if (typeof i.text !== "string" || (!i.text.trim() && !images)) {
-		throw new ChatInputError("steer input requires non-empty text or images");
+	const pastedText = parsePastedText(i.pastedText);
+	if (typeof i.text !== "string" || (!i.text.trim() && !images && !pastedText)) {
+		throw new ChatInputError("steer input requires non-empty text or attachments");
 	}
-	return { type: "steer", id: i.id, text: i.text, ...(images ? { images } : {}) };
+	return { type: "steer", id: i.id, text: i.text, ...(images ? { images } : {}), ...(pastedText ? { pastedText } : {}) };
 }
 
 /** The native appends a dismissal makes (pure — same orphan discipline
@@ -241,10 +252,11 @@ export function parseChatInput(input: unknown): ChatInput {
 		}
 		case "text": {
 			const images = parseImages(i.images);
-			if (typeof i.text !== "string" || (!i.text.trim() && !images)) {
-				throw new ChatInputError("text input requires non-empty text or images");
+			const pastedText = parsePastedText(i.pastedText);
+			if (typeof i.text !== "string" || (!i.text.trim() && !images && !pastedText)) {
+				throw new ChatInputError("text input requires non-empty text or attachments");
 			}
-			return { type: "text", text: i.text, ...(images ? { images } : {}) };
+			return { type: "text", text: i.text, ...(images ? { images } : {}), ...(pastedText ? { pastedText } : {}) };
 		}
 		case "answer": {
 			if (typeof i.toolCallId !== "string" || i.toolCallId.length === 0) {
@@ -308,7 +320,7 @@ export function inputAppends(
 		case "plugin-question-answer":
 			throw new ChatInputError("Plugin question answers require canonical server validation");
 		case "text":
-			return [...dismissalConclusion(record), newUserMessage(input.text, input.images)];
+			return [...dismissalConclusion(record), newUserMessage(input.text, input.images, input.pastedText)];
 		case "answer": {
 			const pending = danglingQuestionOf(record.messages);
 			if (!pending || pending.toolCallId !== input.toolCallId) {

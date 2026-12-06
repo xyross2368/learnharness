@@ -11,14 +11,16 @@
 // registry copy survives a question termination or abort and rides the
 // chat's next run.
 import { ChatInputError, parseUserSteerInput } from "@/src/core";
-import { getChat, prepareAndSteerChat } from "@/src/server";
+import { getChat, prepareAndSteerChat, protectedPostRoute, readChatSubmissionBody } from "@/src/server";
 
-export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
+const handlers = protectedPostRoute(async (request, ctx: { params: Promise<{ id: string }> }) => {
 	const { id } = await ctx.params;
 	if (!getChat(id)) return Response.json({ error: "unknown chat" }, { status: 404 });
+	const result = await readChatSubmissionBody(request);
+	if ("refusal" in result) return result.refusal;
 	let input;
 	try {
-		const body = (await request.json()) as { input?: unknown };
+		const body = result.body as { input?: unknown } | null;
 		input = parseUserSteerInput(body?.input);
 	} catch (err) {
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
@@ -33,4 +35,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
 		throw err;
 	}
-}
+});
+
+export const POST = handlers.POST;
+export const OPTIONS = handlers.OPTIONS;
+export const GET = handlers.GET;
+export const HEAD = handlers.HEAD;
+export const PUT = handlers.PUT;
+export const PATCH = handlers.PATCH;
+export const DELETE = handlers.DELETE;

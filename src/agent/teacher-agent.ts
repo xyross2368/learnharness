@@ -101,6 +101,20 @@ export function composeInstructions(kind: AgentKind, switches?: Record<string, b
 		.join("\n\n---\n\n");
 }
 
+const CONVERSATIONAL_SEGMENTS = new Set([
+	"shared/10-voice.md", "shared/15-accuracy.md", "shared/30-learner-files.md", "shared/40-formatting.md",
+	"teacher/50-demos.md", "teacher/55-images.md",
+]);
+const CONVERSATIONAL_TOOLS_EXCLUDED = new Set<string>([...QUESTION_TOOLS, "plan_init"]);
+
+export function composeConversationalTeaching(switches?: Record<string, boolean>): string {
+	const prompt = `You are LearnHarness in Conversational Teaching mode. Answer the learner's question directly and use the earlier conversation to resolve follow-ups. Explain the relevant reasoning, formulas, and assumptions at the depth they ask for. Use a brief clarifying question in prose when the missing information would change the answer. Use demos or figures when the learner benefits from operating or seeing the concept. If they request a self-check, offer it in the conversation so they can reply normally. Never require an assessment or a lesson plan before answering.`;
+	const supporting = effectivePromptSegments("teacher", switches ?? {})
+		.filter(segment => CONVERSATIONAL_SEGMENTS.has(segment.path))
+		.map(segment => (segment.enabled ? segment.overrideText! : segment.sourceText).trim());
+	return [prompt, ...supporting].filter(Boolean).join("\n\n---\n\n");
+}
+
 // The switch-free source composition, cached per kind (module-load once).
 // With promptSwitches provided, baseAgentOptions composes FRESH per turn —
 // an override file written while its switch is ON must flip the next
@@ -118,6 +132,8 @@ export type StepUsageCollector = (usage: Usage) => void;
 
 /** Per-request construction options (the handler wires all of these). */
 export interface AgentBuildOptions {
+	conversationalTeaching?: boolean;
+	learnerMemory?: string;
 	/** Model + stream function — tests inject a scripted faux engine. */
 	engine?: PiEngine;
 	callPurpose?: { background: boolean };
@@ -324,11 +340,10 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// ("practice" is not a ModelRole) honest about that.
 	const engine = opts.engine ?? piEngineFor(kind as "prober" | "teacher");
 	const stopper = makeQuestionStopper(kind);
-	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
+	const narrationGuard = !opts.conversationalTeaching && narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
-	const composedPrompt = opts.promptSwitches
-		? composeInstructions(kind, opts.promptSwitches)
-		: composedInstructions[kind]!;
+	const composedPrompt = opts.conversationalTeaching ? composeConversationalTeaching(opts.promptSwitches)
+		: opts.promptSwitches ? composeInstructions(kind, opts.promptSwitches) : composedInstructions[kind]!;
 	const builtinPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
 	// Bind native read and preserve the kind/model-aware Claude output gate
 	// before resolving additive plugins. Explicit registries remain caller-owned.
@@ -336,21 +351,20 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		...tools.map((tool) => tool.name === "read" && tool.execute === readTool.execute
 			? { ...tool, execute: createReadTool(engine.model).execute as AgentTool<any>["execute"] }
 			: tool),
-		...(sendToUserApplies(kind, engine.model, opts.tools !== undefined)
+		...(!opts.conversationalTeaching && sendToUserApplies(kind, engine.model, opts.tools !== undefined)
 			? [withArgumentHeal(sendToUserTool)]
 			: []),
 	];
 	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
 		? opts.pluginContributions({ chatId: opts.chatId, agent: kind }, [...CONVERSATION_TOOL_NAMES, ...builtinTools.map(tool => tool.name)])
 		: undefined;
-	const questionLedger = contributions?.questionTypes?.length && opts.chatId
+	const questionLedger = !opts.conversationalTeaching && contributions?.questionTypes?.length && opts.chatId
 		? new PluginQuestionLedger(contributions.questionTypes, opts.chatId, nodeExists) : undefined;
 	const problemTools = kind === "practice" && practice && opts.chatId
 		? pluginProblemTools(contributions?.problemTypes ?? [], opts.chatId, practice.gate, practice.graphNodes) : [];
 	// Never replace the builtin prompt or tools, or mutate an already-running Agent.
-	const systemPrompt = contributions?.instructions.length
-		? [builtinPrompt, ...contributions.instructions].join("\n\n---\n\n")
-		: builtinPrompt;
+	const systemPrompt = [builtinPrompt, ...(contributions?.instructions ?? []), opts.learnerMemory]
+		.filter(Boolean).join("\n\n---\n\n");
 	// Debug recorder (owner, 2026-10-04): raw provider events when
 	// LH_PROVIDER_EVENTS=1 and the caller handed a chatId; undefined is
 	// the normal no-observer path (tests, env-off).
@@ -468,7 +482,10 @@ export function createTeacherAgent(
 	opts: AgentBuildOptions = {},
 ) {
 	const tools = opts.tools ?? (ctx ? createTeacherTools(ctx, opts.toolToggles) : bareQuestionTools());
-	return baseAgentOptions("teacher", opts, Object.values(tools), ctx
+	const available = opts.conversationalTeaching && !opts.tools
+		? Object.values(tools).filter(tool => !CONVERSATIONAL_TOOLS_EXCLUDED.has(tool.name))
+		: Object.values(tools);
+	return baseAgentOptions("teacher", opts, available, ctx
 		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
 		: undefined);
 }
@@ -506,7 +523,7 @@ export function bareQuestionTools(): Record<string, AgentTool<any>> {
 /**
  * The PRACTITIONER (practice sessions, owner design 2026-10-04): built
  * from turn 1 of a kind:"practice" session — no prober→teacher split,
- * no plan tools, no question tools. Its ENTIRE registry is
+ * no plan tools, no question tools. Its session controls are
  * problem + conclude (tools/practice.ts); the doctrine prompt
  * (prompts/practice/) carries the method. A successful problem pose ends
  * the run, natively for a problem-only batch and via the shared stop hook
@@ -517,7 +534,7 @@ export function createPracticeAgent(ctx: PracticeToolContext, opts: AgentBuildOp
 	// Explicit test registries bypass all builtin construction and contributions.
 	if (opts.tools !== undefined) return baseAgentOptions("practice", opts, Object.values(opts.tools));
 	const gate = createPracticeGate(ctx);
-	return baseAgentOptions("practice", opts, Object.values(practiceTools(ctx, gate)), undefined, { gate, graphNodes: ctx.graphNodes });
+	return baseAgentOptions("practice", opts, Object.values(practiceTools(ctx, gate, opts.toolToggles)), undefined, { gate, graphNodes: ctx.graphNodes });
 }
 
 export type ProberAgent = ReturnType<typeof createProberAgent>;

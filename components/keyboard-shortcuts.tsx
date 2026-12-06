@@ -151,6 +151,10 @@ export function KeyboardShortcuts() {
 					e.preventDefault();
 					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 					break;
+				case "command-palette":
+					e.preventDefault();
+					if (!e.repeat) window.dispatchEvent(new Event(kbdEventForAction(action)));
+					break;
 				default:
 					if (dispatchFocusedPluginShortcut(action, controller)) break;
 					// Core dictation is a background-page service, not a modal

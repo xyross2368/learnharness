@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { FileSymlinkIcon, XIcon } from "lucide-react";
-import { directoryReferencePath, quoteFilePath } from "@/src/core";
+import { quoteFilePath } from "@/src/core";
 import { appendToPrimaryInput } from "@/components/dictation";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
+import { desktopFilePaths } from "./desktop-file-paths";
 
 export const BROWSER_NOTICE = "Local file paths can only be attached in the desktop app. You can paste a full path instead.";
 
@@ -69,22 +70,7 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 				clearDrag();
 				const resolve = window.lh?.getPathForFile;
 				if (!resolve) { setNotice(BROWSER_NOTICE); return; }
-				// Inspect only the dropped item's type, never traverse its entries.
-				// Positively known directories get a durable trailing separator.
-				const entries = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
-				const paths: string[] = [];
-				let skipped = 0;
-				for (const [index, file] of Array.from(event.dataTransfer.files).entries()) {
-					try {
-						let directory = false;
-						try { directory = entries[index]?.webkitGetAsEntry?.()?.isDirectory === true; }
-						catch { /* Unknown type stays unmarked, not guessed. */ }
-						const original = resolve(file);
-						const path = directory ? directoryReferencePath(original) : original;
-						quoteFilePath(path); // Same rooted-path validity rule as typed chips.
-						paths.push(path);
-					} catch { skipped++; }
-				}
+				const { paths, skipped } = desktopFilePaths(event.dataTransfer, resolve);
 				if (paths.length === 0) {
 					setNotice("No local file paths were available. Drop existing files or folders from your computer.");
 					return;

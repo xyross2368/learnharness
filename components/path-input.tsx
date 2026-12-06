@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import { FilePathChip } from "./file-path-chip";
 import { CitationChip } from "./citation-chip";
 import { actionForBinding, eventBinding, kbdEventForAction } from "@/src/core";
+import { claimClipboardImages } from "./clipboard-images";
+import { desktopFilePaths, localFileUriPaths } from "./desktop-file-paths";
 import { cn } from "../lib/utils";
 import {
 	adjacentPathRange, atomicPathRange, clampPathSelection, insertCitation, insertFilePaths, locateToken,
@@ -14,6 +16,7 @@ import {
 } from "./path-input-dom";
 
 export const INSERT_FILE_PATHS_EVENT = "lh:insert-file-paths";
+export const PREPEND_TEXT_EVENT = "lh:prepend-text";
 /** detail: { link, onInserted?(range) } — insert a citation link at the saved caret. */
 export const INSERT_CITATION_EVENT = "lh:insert-citation";
 /** detail: { start, end, previous, source, spaceBefore?, spaceAfter? } —
@@ -26,6 +29,8 @@ export type UpdateCitationDetail = { start: number; end: number; previous: strin
 export type PathInputProps = Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "dangerouslySetInnerHTML" | "defaultValue" | "onChange"> & {
 	value: string;
 	onValueChange: (value: string) => void;
+	onPasteImages?: (files: File[]) => void;
+	onPasteText?: (text: string) => boolean;
 	placeholder?: string;
 	autoFocus?: boolean;
 	defaultDropTarget?: boolean;
@@ -51,13 +56,13 @@ export function pathInputClassName(singleLine: boolean): string {
 }
 
 export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(function PathInput({
-	value, onValueChange, placeholder, autoFocus, defaultDropTarget = false, fileInsertion = true, singleLine = false, className,
+	value, onValueChange, onPasteImages, onPasteText, placeholder, autoFocus, defaultDropTarget = false, fileInsertion = true, singleLine = false, className,
 	onKeyDown, onFocus, onBlur, onInput, onPaste, onCopy, onCut,
 	onCompositionStart, onCompositionEnd, ...props
 }, forwardedRef) {
 	const rootRef = React.useRef<HTMLDivElement>(null);
 	const controllerRef = React.useRef<Controller | null>(null);
-	const callbacks = React.useRef({ onValueChange, singleLine, fileInsertion });
+	const callbacks = React.useRef({ onValueChange, onPasteImages, onPasteText, singleLine, fileInsertion });
 	const composing = React.useRef(false);
 	const [chips, setChips] = React.useState<ChipHost[]>([]);
 	// Keep this text child immutable: SSR/hydration gets the complete draft,
@@ -65,7 +70,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 	const initial = React.useRef({ value: normalizePathInputValue(value, singleLine), autoFocus, singleLine });
 
 	React.useImperativeHandle(forwardedRef, () => rootRef.current!, []);
-	React.useLayoutEffect(() => { callbacks.current = { onValueChange, singleLine, fileInsertion }; }, [onValueChange, singleLine, fileInsertion]);
+	React.useLayoutEffect(() => { callbacks.current = { onValueChange, onPasteImages, onPasteText, singleLine, fileInsertion }; }, [onValueChange, onPasteImages, onPasteText, singleLine, fileInsertion]);
 
 	React.useLayoutEffect(() => {
 		const root = rootRef.current!;
@@ -77,6 +82,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		let pendingExternal: string | null = null;
 		let pendingPaths: string[] = [];
 		let pendingPaste: string[] = [];
+		let pendingPrefixes: string[] = [];
 		let pendingCitations: InsertCitationDetail[] = [];
 		let mounted = true;
 		const history = new PathInputHistory();
@@ -106,6 +112,24 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			remember();
 			change(replacePathSelection(current, saved, text));
 		}
+		function focusAndRestore() {
+			// Chromium may publish a different caret synchronously in onFocus.
+			const selection = saved;
+			root.focus();
+			saved = selection;
+			restorePathSelection(root, selection);
+		}
+		function prepend(text: string) {
+			if (composing.current) { pendingPrefixes.push(text); return; }
+			remember();
+			const value = text + current;
+			change({ value, selection: { anchor: value.length, focus: value.length } });
+			focusAndRestore();
+		}
+		function prependEvent(event: Event) {
+			const text: unknown = (event as CustomEvent<unknown>).detail;
+			if (typeof text === "string" && text) prepend(text);
+		}
 		function travel(direction: "undo" | "redo") {
 			remember();
 			const next = history[direction](snapshot());
@@ -119,16 +143,14 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			try { next = insertFilePaths(current, saved, paths); }
 			catch { return; } // Invalid event payloads never mutate learner text.
 			change(next);
-			root.focus();
-			restorePathSelection(root, saved);
+			focusAndRestore();
 		}
 		function cite(detail: InsertCitationDetail) {
 			if (composing.current) { pendingCitations.push(detail); return; }
 			remember();
 			const next = insertCitation(current, saved, detail.link);
 			change(next);
-			root.focus();
-			restorePathSelection(root, saved);
+			focusAndRestore();
 			detail.onInserted?.(next.inserted);
 		}
 		function insertCitationEvent(event: Event) {
@@ -230,13 +252,22 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			}
 		}
 		function paste(event: ClipboardEvent) {
-			if (event.defaultPrevented) return;
+			const transfer = event.clipboardData;
+			if (event.defaultPrevented || !transfer) return;
+			const { onPasteImages, onPasteText, fileInsertion } = callbacks.current;
+			const imagePaste = claimClipboardImages(event, onPasteImages);
+			const resolve = fileInsertion ? window.lh?.getPathForFile : undefined;
+			const paths = resolve ? desktopFilePaths(transfer, resolve, imagePaste).paths : [];
 			event.preventDefault();
-			const text = event.clipboardData?.getData("text/plain") ?? "";
-			// Image/file/HTML-only clipboard contents are not text replacement.
-			if (text === "") return;
-			if (composing.current) pendingPaste.push(text);
-			else replace(text);
+			const text = !imagePaste || onPasteText ? transfer.getData?.("text/plain") ?? "" : "";
+			const textPaths = resolve && !paths.length && !imagePaste ? localFileUriPaths(text) : [];
+			const uriPaths = resolve && !paths.length && !imagePaste && !textPaths.length ? localFileUriPaths(transfer.getData?.("text/uri-list") ?? "") : [];
+			if (text && !textPaths.length && (!imagePaste || onPasteText) && !paths.includes(text.trim()) && !onPasteText?.(text)) {
+				if (composing.current) pendingPaste.push(text);
+				else replace(text);
+			}
+			const references = [...paths, ...textPaths, ...uriPaths];
+			if (references.length) stage(references);
 		}
 		function copy(event: ClipboardEvent) {
 			if (event.defaultPrevented) return;
@@ -277,6 +308,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 				if (reset) history.reset();
 				change({ value: nextValue, selection }, !reset, previous, notify);
 				if (pendingPaste.length) { const text = pendingPaste.join(""); pendingPaste = []; replace(text); }
+				if (pendingPrefixes.length) { const prefixes = pendingPrefixes; pendingPrefixes = []; prefixes.forEach(prepend); }
 				if (pendingPaths.length) { const paths = pendingPaths; pendingPaths = []; stage(paths); }
 				if (pendingCitations.length) { const citations = pendingCitations; pendingCitations = []; citations.forEach(cite); }
 			});
@@ -299,8 +331,9 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			},
 		};
 		paint(saved, false);
-		if (initial.current.autoFocus) { root.focus(); restorePathSelection(root, saved); }
+		if (initial.current.autoFocus) focusAndRestore();
 		root.addEventListener(INSERT_FILE_PATHS_EVENT, insertEvent);
+		root.addEventListener(PREPEND_TEXT_EVENT, prependEvent);
 		root.addEventListener(INSERT_CITATION_EVENT, insertCitationEvent);
 		root.addEventListener(UPDATE_CITATION_EVENT, updateCitationEvent);
 		root.addEventListener("beforeinput", beforeInput);
@@ -317,6 +350,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			composing.current = false;
 			controllerRef.current = null;
 			root.removeEventListener(INSERT_FILE_PATHS_EVENT, insertEvent);
+			root.removeEventListener(PREPEND_TEXT_EVENT, prependEvent);
 			root.removeEventListener(INSERT_CITATION_EVENT, insertCitationEvent);
 			root.removeEventListener(UPDATE_CITATION_EVENT, updateCitationEvent);
 			root.removeEventListener("beforeinput", beforeInput);

@@ -50,6 +50,7 @@ import { compactAnswerForModel, type QuestionAnswerData } from "./question-core.
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
 import { expandCitationsForModel } from "./citations.ts";
+import { isPastedTextBlock, pastedTextFilename, type PastedTextBlock } from "./pasted-text.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 
 /** The hard-invariant wording for an aborted turn's unanswered calls —
@@ -222,11 +223,17 @@ export function nativeAnswerContent(answerText: string, images?: PluginSubmissio
 	return content;
 }
 
-export function newUserMessage(text: string, images?: readonly ImageContent[]): LhMessage & UserMessage {
+function nativeUserContent(text: string, images?: readonly ImageContent[], pastedText?: readonly string[]): UserMessage["content"] {
+	if (!pastedText?.length) return nativeInlineImageContent(text, images);
+	const attachments = pastedText.map((value): PastedTextBlock => ({ type: "text", text: value, lhPastedText: true }));
+	return [...(text ? [{ type: "text" as const, text }] : []), ...attachments, ...(images?.map(image => ({ ...image })) ?? [])];
+}
+
+export function newUserMessage(text: string, images?: readonly ImageContent[], pastedText?: readonly string[]): LhMessage & UserMessage {
 	return {
 		id: newMessageId(),
 		role: "user",
-		content: nativeInlineImageContent(text, images),
+		content: nativeUserContent(text, images, pastedText),
 		timestamp: Date.now(),
 	};
 }
@@ -236,8 +243,8 @@ export function newUserMessage(text: string, images?: readonly ImageContent[]): 
  *  rides agent.steer(), the live stream's message events, and the settled
  *  record, so the optimistic queued indicator and the transcript card
  *  upsert by one identity. */
-export function newUserSteer(text: string, id: string, images?: readonly ImageContent[]): LhMessage & UserMessage {
-	return { id, role: "user", content: nativeInlineImageContent(text, images), timestamp: Date.now() };
+export function newUserSteer(text: string, id: string, images?: readonly ImageContent[], pastedText?: readonly string[]): LhMessage & UserMessage {
+	return { id, role: "user", content: nativeUserContent(text, images, pastedText), timestamp: Date.now() };
 }
 
 /** The learner's answer — the question call's tool result (fork 1).
@@ -629,7 +636,12 @@ function resultIdsFrom(messages: readonly AgentMessage[]): Set<string> {
 
 function expandUserCitations(message: UserMessage): UserMessage {
 	if (typeof message.content === "string") return { ...message, content: expandCitationsForModel(message.content) };
-	return { ...message, content: message.content.map((block) => (block.type === "text" ? { ...block, text: expandCitationsForModel(block.text) } : block)) };
+	let attachment = 0;
+	const content = message.content.map((block): TextContent | ImageContent => {
+		if (isPastedTextBlock(block)) return { type: "text", text: `[${pastedTextFilename(attachment++)}]\n${block.text}` };
+		return block.type === "text" ? { ...block, text: expandCitationsForModel(block.text) } : block;
+	});
+	return { ...message, content };
 }
 
 /**

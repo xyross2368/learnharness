@@ -1,9 +1,8 @@
 /** Actual-body bound, independent of absent or untrustworthy Content-Length. */
 export class FormBodyLimitError extends Error {}
 
-/** Buffer before multipart parsing: malformed/truncated uploads never yield a
- * partial form. Optional cancellation interrupts even a blocked reader.read(). */
-export async function readBoundedFormData(request: Request, maxBytes: number, signal?: AbortSignal): Promise<FormData> {
+/** Optional cancellation interrupts even a blocked reader.read(). */
+export async function readBoundedBody(request: Request, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
 	signal?.throwIfAborted();
 	if (Number(request.headers.get("content-length")) > maxBytes) {
 		void request.body?.cancel().catch(() => undefined);
@@ -31,13 +30,19 @@ export async function readBoundedFormData(request: Request, maxBytes: number, si
 			body.set(chunk, offset);
 			offset += chunk.byteLength;
 		}
-		const form = await new Response(body, { headers: { "Content-Type": request.headers.get("content-type") ?? "" } }).formData();
-		signal?.throwIfAborted();
-		return form;
+		return body;
 	} finally {
 		signal?.removeEventListener("abort", cancel);
 		// Do not wait for a tee's other consumer to finish before refusing an upload.
 		cancel();
 		reader.releaseLock();
 	}
+}
+
+/** Buffer before multipart parsing so malformed/truncated uploads never yield a partial form. */
+export async function readBoundedFormData(request: Request, maxBytes: number, signal?: AbortSignal): Promise<FormData> {
+	const body = await readBoundedBody(request, maxBytes, signal);
+	const form = await new Response(body, { headers: { "Content-Type": request.headers.get("content-type") ?? "" } }).formData();
+	signal?.throwIfAborted();
+	return form;
 }

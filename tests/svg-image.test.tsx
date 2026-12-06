@@ -9,7 +9,7 @@ const renderToStaticMarkup = (node: React.ReactNode) => renderMarkup(<Interactio
 import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { VisualOutputCard } from "../components/artifacts/visual-card.tsx";
-import { svgImageSource } from "../components/artifacts/svg-image.tsx";
+import { isThemeAwareSvg, svgImageSource } from "../components/artifacts/svg-image.tsx";
 import { MermaidOverlay, SessionMermaidContext } from "../components/session-overlay.tsx";
 
 // Structure-only checks: linkedom does not load images or implement CSS cascade.
@@ -33,6 +33,16 @@ function assertImageBoundary(holder: Element, source: string) {
 }
 
 describe("SVG display compatibility", () => {
+	it("resolves the adaptive SVG palette against the app theme in the display copy", () => {
+		const style = '<style>@media (prefers-color-scheme: dark) { .ray { stroke: #fff; } }</style>';
+		const original = FIGURE.replace("</svg>", style + "</svg>");
+		const adaptive = original.replace("<svg ", '<svg data-lh-theme="adaptive" ');
+		assert.equal(svgImageSource(original, "light"), original);
+		assert.equal(svgImageSource(adaptive), adaptive);
+		assert.match(svgImageSource(adaptive, "dark"), /@media all \{/);
+		assert.match(svgImageSource(adaptive, "light"), /@media not all \{/);
+	});
+
 	it("leaves standalone SVG unchanged, including comments and CDATA", () => {
 		const source = FIGURE.replace("</svg>", '<!-- &nbsp; <svg> --><![CDATA[&nbsp; <svg>]]></svg>');
 		assert.equal(svgImageSource(source), source);
@@ -61,6 +71,19 @@ describe("SVG display compatibility", () => {
 });
 
 describe("generated SVG image boundary", () => {
+	it("uses a themed surface and a caption for an adaptive figure without rewriting the source", () => {
+		const source = FIGURE.replace('<svg ', '<svg data-lh-theme="adaptive" ');
+		const inline = parseHTML(renderToStaticMarkup(<VisualOutputCard output={{ svg: source, notes: "The dashed ray is virtual." }} />)).document;
+		const overlay = parseHTML(renderToStaticMarkup(<MermaidOverlay svg={source} onClose={() => {}} />)).document;
+		for (const holder of [inline.querySelector('[data-testid="visual-svg"]')!, overlay.querySelector("[data-lh-overlay-chart]")!]) {
+			assert.ok(holder.classList.contains("bg-card"));
+			assertImageBoundary(holder, source);
+		}
+		assert.match(inline.querySelector('[data-testid="visual-card"]')!.textContent!, /The dashed ray is virtual\./);
+		assert.equal(isThemeAwareSvg('<!-- <svg data-lh-theme="adaptive"> -->' + FIGURE), false);
+		assert.equal(isThemeAwareSvg(FIGURE.replace('<svg ', `<svg aria-label=' data-lh-theme="adaptive" ' `)), false);
+	});
+
 	for (const mode of ["inline", "fullscreen"] as const) {
 		for (const [name, source] of [["reported style rule and fragment IDs", FIGURE], ["active markup", ACTIVE_MARKUP]] as const) {
 			it(`${mode}: isolates ${name} inside the image URL`, () => {

@@ -66,7 +66,18 @@ export function createSourceDirectory(deps: { chatStore: ChatStore; graphStore: 
 		const next = placeImportedSource(state, id, filePath, freshFolder);
 		if (next !== state) deps.sourceOrganizationStore.write(next);
 	}
-	return { read, change, registerImport };
+	/** Place just the new copies, preserving the learner's later folder moves. */
+	function placeImportedChats(ids: readonly string[], folderName: string): void {
+		if (!ids.length) return;
+		const state = deps.sourceOrganizationStore.read();
+		const existing = state.folders.find(folder => folder.parentId === null && folder.name === folderName);
+		const folder = existing ?? { ...freshFolder(), name: folderName, parentId: null };
+		if (!existing) state.folders = [...state.folders, folder];
+		state.placements = { ...state.placements };
+		for (const id of ids) state.placements[id] = { folderId: folder.id };
+		deps.sourceOrganizationStore.write(state);
+	}
+	return { read, change, registerImport, placeImportedChats };
 }
 
 export const sourceDirectory = createSourceDirectory(stores);

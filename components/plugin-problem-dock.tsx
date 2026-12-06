@@ -13,6 +13,7 @@ import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { usePlugins } from "./plugins";
 import { finishDictation } from "./dictation";
 import type { PreparePluginProblemSubmission } from "./plugin-submission-adapters";
+import { useDockImageClipboard } from "./dock-image-clipboard";
 
 export function problemMountContext(snapshot: PluginProblemSnapshot, chatId: string, signal: AbortSignal): PluginProblemMountContext {
   return Object.freeze({ chatId, problemId: snapshot.problemId, contractVersion: snapshot.contractVersion,
@@ -36,6 +37,8 @@ export function PluginProblemDock(props: PluginProblemDockProps) {
 export function PluginProblemDockContent(props: PluginProblemDockProps & { registration?: ProblemRendererRegistration }) {
   const { snapshot, occurrence, chatId, draft, expanded, ready, available, reconciliation, registration } = props;
   const controller = useOptionalInteractionLayers();
+  const clipboard = useDockImageClipboard(Boolean(expanded && available && props.prepareSubmission));
+  const captureImages = clipboard.captureSubmission;
   const root = useRef<HTMLDivElement>(null), editor = useRef<HTMLDivElement>(null);
   const lease = useRef<ProblemEditorLease | null>(null), owner = useRef(registration);
   const key = `${snapshot.problemId}:${pluginQuestionOccurrenceKey(occurrence)}`, ownerKey = useRef(key);
@@ -96,11 +99,11 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
       }
     };
     try {
-      if (before.prepareSubmission) await before.prepareSubmission(capture, valid, accepted);
+      if (before.prepareSubmission) await before.prepareSubmission(capture, valid, accepted, captureImages);
       else { await finishDictation(); if (valid() && await before.send(capture())) accepted(); }
     } catch { /* Invalid/cancelled preparation preserves every draft channel. */ }
     finally { latch.current = false; setSubmitting(false); }
-  }, [controller, failed]);
+  }, [controller, failed, captureImages]);
   const latestSubmit = useRef(submit); latestSubmit.current = submit;
   useEffect(() => ownPluginQuestionKeys({
     eligible: () => {
@@ -120,7 +123,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
   return <div ref={root} data-testid="plugin-problem-dock">
     <PracticeDock problemCallId={occurrence.toolCallId} input={snapshot.input} expanded={expanded} onExpand={props.onExpand}
       onSubmit={() => {}} preparing={props.preparing || submitting || !ready} compactionRunning={props.compactionRunning} onEscape={props.onEscape}
-      customInput={{ thinking: draft.thinking, onThinkingChange(value) { draft.thinking = value; thinkingRevision.current++; render(); }, ready: canSubmit,
+      customInput={{ thinking: draft.thinking, onThinkingChange(value) { draft.thinking = value; thinkingRevision.current++; render(); }, ready: canSubmit, clipboard,
         editor: <div className="px-4 py-2">
           {reconciliation === "syncing" && <p role="status" className="text-sm text-muted-foreground">Preparing problem…</p>}
           {unavailable && <p role="status" className="text-sm text-muted-foreground">Problem unavailable</p>}

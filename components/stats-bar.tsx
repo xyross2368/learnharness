@@ -1,11 +1,19 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { GitForkIcon, Minimize2Icon } from "lucide-react";
 import { CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
 import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model-picker";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
+import { Hint } from "@/components/ui/hint";
+
+export interface SessionStudyActions {
+	disabled: boolean;
+	compact(): void;
+	fork(): void;
+}
 
 export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
 	const numerator = tokens === null ? "?" : formatTokens(tokens);
@@ -48,6 +56,7 @@ export function StatsBar({
 	chatId,
 	leadingSlot,
 	onModelChange,
+	studyActions,
 }: {
 	turns: TurnUsage[];
 	contextTokens?: number | null;
@@ -69,6 +78,7 @@ export function StatsBar({
 	 *  composer's teach | practice switch rides here — before the session
 	 *  data (which renders nothing pre-chat on that surface). */
 	leadingSlot?: ReactNode;
+	studyActions?: SessionStudyActions;
 }) {
 	const [open, setOpen] = useState(false);
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
@@ -201,6 +211,16 @@ export function StatsBar({
 			{/* The middle slot: dictation (owner, 2026-09-17). flex-1 lets the
 			    meter expand into the row's free width; justify-center keeps the
 			    lone idle mic button visually centered. */}
+			{studyActions && <div className="flex shrink-0 items-center gap-0.5">
+				<Hint label="Compact now">
+					<button type="button" aria-label="Compact now" disabled={studyActions.disabled} onClick={studyActions.compact}
+						className="rounded-md p-1.5 hover:bg-accent hover:text-foreground disabled:opacity-40"><Minimize2Icon className="size-3.5" aria-hidden /></button>
+				</Hint>
+				<Hint label="Fork clean session">
+					<button type="button" aria-label="Fork clean session" disabled={studyActions.disabled} onClick={studyActions.fork}
+						className="rounded-md p-1.5 hover:bg-accent hover:text-foreground disabled:opacity-40"><GitForkIcon className="size-3.5" aria-hidden /></button>
+				</Hint>
+			</div>}
 			{dictationSlot && (
 				<div className="flex min-w-0 flex-1 items-center justify-center">{dictationSlot}</div>
 			)}

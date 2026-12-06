@@ -5,8 +5,19 @@
  */
 
 export * from "./chat-handler.ts";
+export { readChatSubmissionBody } from "./chat-submission-body.ts";
+export { protectedPostRoute } from "./desktop-access.ts";
 export * from "./events-stream.ts";
 export * from "./chats.ts";
+export { handleChatGptImport } from "./chatgpt-import.ts";
+export { handleLearnerMemory } from "./learner-profile.ts";
+export * from "./session-study.ts";
+export { exportStudyHtml } from "./study-export.ts";
+export { readMistakeVault } from "./mistake-vault.ts";
+export { settlePracticeExam, updatePracticeExam } from "./practice-exam.ts";
+export { searchStudyCommands } from "./command-search.ts";
+export { localDataBackup } from "./data-backup.ts";
+export { syllabusRequest } from "./syllabus.ts";
 export * from "./graph.ts";
 export * from "./source-organization.ts";
 export * from "./source-deletion.ts";
@@ -62,6 +73,7 @@ export { createPluginDocumentRoute } from "./plugin-transport.ts";
 export { pluginProblemAvailabilityOf, type ProblemTypeResolver } from "./plugin-problems.ts";
 export { pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, preparePluginQuestionDismissal, type QuestionTypeResolver } from "./plugin-questions.ts";
 export { claudeCodeInstallationResponse } from "./claude-code.ts";
+export { antigravityInstallationResponse } from "./antigravity.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";

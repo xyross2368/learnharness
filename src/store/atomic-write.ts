@@ -38,7 +38,7 @@ const RENAME_RETRY_MS = 100;
 /** Replace `file` with `text` (UTF-8). Throws on failure, with the old file
  *  untouched, except when the in-place fallback fails midway: then the temp
  *  file beside it keeps the complete new bytes. */
-export function writeFileAtomicSync(file: string, text: string, options?: { mode?: number; allowInPlaceFallback?: boolean }): void {
+export function writeFileAtomicSync(file: string, text: string, options?: { mode?: number; allowInPlaceFallback?: boolean; createOnly?: boolean }): boolean {
 	const tmp = `${file}${TEMP_MARKER}${randomUUID()}`;
 	let target: number;
 	try {
@@ -50,8 +50,19 @@ export function writeFileAtomicSync(file: string, text: string, options?: { mode
 		} finally {
 			fs.closeSync(fd);
 		}
+		if (options?.createOnly) {
+			try {
+				fs.linkSync(tmp, file);
+				return true;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+				throw error;
+			} finally {
+				removeTemp(tmp);
+			}
+		}
 		// `file` goes to renameSync exactly as given: test fault hooks match on it.
-		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false)) return;
+		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false)) return true;
 		target = fs.openSync(file, "w"); // held past the retry: save in place, as before #403
 	} catch (error) {
 		removeTemp(tmp); // the target was not touched
@@ -64,6 +75,7 @@ export function writeFileAtomicSync(file: string, text: string, options?: { mode
 	}
 	console.warn(`[store] ${file} is held open by another program; saved it in place`);
 	removeTemp(tmp);
+	return true;
 }
 
 /** Delete temp files that crashes left beside `file`. Call it after deleting `file`,
